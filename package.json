@@ -1,0 +1,26 @@
+{
+  "name": "link-cast",
+  "private": true,
+  "type": "module",
+  "version": "0.1.0",
+  "description": "LinkCast（联投）跨端投屏 —— Web 端 + 信令服务 + 协议层",
+  "workspaces": [
+    "packages/*",
+    "signaling-server",
+    "web"
+  ],
+  "scripts": {
+    "dev:server": "npm run dev -w signaling-server",
+    "dev:web": "npm run dev -w web",
+    "build": "npm run build -w web",
+    "typecheck": "npm run typecheck --workspaces --if-present",
+    "test": "npm run test --workspaces --if-present",
+    "lint": "npm run lint --workspaces --if-present"
+  },
+  "devDependencies": {
+    "typescript": "^5.9.0"
+  },
+  "engines": {
+    "node": ">=20.0.0"
+  }
+}

@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- LinkCast tokens（§13.1）：浅色主题 -->
+    <color name="lc_primary">#2584FF</color>
+    <color name="lc_primary_hover">#4096FF</color>
+    <color name="lc_success">#00B42A</color>
+    <color name="lc_warning">#FF7D00</color>
+    <color name="lc_danger">#F53F3F</color>
+    <color name="lc_info">#86909C</color>
+    <color name="lc_bg">#F7F8FA</color>
+    <color name="lc_card">#FFFFFF</color>
+    <color name="lc_text">#1D2129</color>
+    <color name="lc_text2">#4E5969</color>
+    <color name="lc_line">#E5E6EB</color>
+    <color name="lc_white">#FFFFFF</color>
+</resources>

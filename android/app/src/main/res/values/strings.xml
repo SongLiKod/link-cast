@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">LinkCast 联投</string>
+    <string name="logo">⦿ LinkCast 联投</string>
+    <string name="server_hint">电脑局域网地址，如 192.168.1.50</string>
+    <string name="btn_create">创建投屏</string>
+    <string name="btn_stop">停止投屏</string>
+    <string name="btn_copy_code">复制房间码</string>
+    <string name="btn_copy_link">复制接收链接</string>
+    <string name="room_code_label">6 位房间码（电脑浏览器打开接收页输入）</string>
+    <string name="status_idle">未投屏</string>
+    <string name="privacy_notice">将开始录制/投射本机屏幕，仅在你停止投屏时结束；画面点对点加密，不经服务器存储。</string>
+</resources>

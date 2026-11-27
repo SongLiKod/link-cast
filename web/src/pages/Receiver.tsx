@@ -1,0 +1,605 @@
+/**
+ * 接收端页面（§8.1 Web 接收页 / FR-DC-04、FR-WEB-01/05、FR-AV-07、FR-REC、FR-CTRL）
+ * 扫码或房间码加入 → 解码上屏 → 状态浮层、录制截图、请求控制、文件回传
+ */
+import { useEffect, useMemo, useRef, useState } from "react";
+import { webCapability, type Capability, type Peer, type RoomSummary } from "@linkcast/protocol";
+import { SignalingClient, type SignalStatus } from "../lib/signaling";
+import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSession";
+import { attachControlCapture, ControlInbox } from "../lib/control";
+import { FileTransfer } from "../lib/transfer";
+import { StreamRecorder, downloadBlob, screenshot, formatBytes, formatDuration } from "../lib/recorder";
+import { StatsSampler, type StatsSample } from "../lib/stats";
+import { getDeviceId, getDeviceName } from "../lib/device";
+import { toast } from "../lib/toast";
+import { CastCanvas, type CastFit } from "../components/CastCanvas";
+import { StatsBar } from "../components/StatsBar";
+import { PeerList } from "../components/PeerList";
+import { DiagPanel, type DiagItem } from "../components/DiagPanel";
+
+export interface ReceiverRoute {
+  path: string;
+  params: URLSearchParams;
+}
+
+interface Link {
+  session: PeerSession;
+  transfer: FileTransfer;
+  sampler: StatsSampler | null;
+  inbox: ControlInbox | null;
+}
+
+const selfId = getDeviceId();
+
+export function ReceiverPage({ route }: { route: ReceiverRoute }) {
+  // ---- UI 状态 ----
+  const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
+  const [room, setRoom] = useState<RoomSummary | null>(null);
+  const [waitingApproval, setWaitingApproval] = useState(false);
+  const [passwordReq, setPasswordReq] = useState(false);
+  const [password, setPassword] = useState("");
+  const [joining, setJoining] = useState(false);
+  const [hasVideo, setHasVideo] = useState(false);
+  const [connState, setConnState] = useState<{ state: string; conn: "p2p" | "turn" | "none" }>({ state: "idle", conn: "none" });
+  const [sample, setSample] = useState<StatsSample | null>(null);
+  const [latencyMs, setLatencyMs] = useState(0);
+  const [fit, setFit] = useState<CastFit>("fit");
+  const [muted, setMuted] = useState(true);
+  const [rec, setRec] = useState({ recording: false, elapsed: 0, bytes: 0 });
+  const [ctrlRequested, setCtrlRequested] = useState(false);
+  const [ctrlGranted, setCtrlGranted] = useState(false);
+  const [ctrlActive, setCtrlActive] = useState(false);
+  const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+
+  // ---- 引用 ----
+  const signalRef = useRef<SignalingClient | null>(null);
+  const linkRef = useRef<Link | null>(null);
+  const videoRef = useRef<HTMLVideoElement | null>(null);
+  const canvasElRef = useRef<HTMLDivElement | null>(null);
+  const detachCaptureRef = useRef<(() => void) | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>(defaultIceServers());
+  const grantedRef = useRef(false);
+  const activeRef = useRef(false);
+  const recRef = useRef(new StreamRecorder());
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const remoteIdRef = useRef<string | null>(null);
+
+  const roomPeers = room?.peers ?? [];
+  const others = roomPeers.filter((p) => p.deviceId !== selfId);
+  const senderPeer: Peer | undefined = useMemo(
+    () => others.find((p) => p.role === "sender" || p.role === "both"),
+    [others],
+  );
+  const senderCaps: Capability | null = senderPeer?.caps ?? null;
+
+  // 加入参数：/j/<qrToken> 或 /join?code=xxxxxx
+  const joinToken = route.path.startsWith("/j/") ? route.path.slice(3) : null;
+  const joinCode = route.params.get("code");
+
+  useEffect(() => {
+    grantedRef.current = ctrlGranted;
+  }, [ctrlGranted]);
+  useEffect(() => {
+    activeRef.current = ctrlActive;
+  }, [ctrlActive]);
+
+  // ---- 加入流程 ----
+  /** 记录最近一次加入使用的密码，信令重连后原样重入（§6.5 恢复） */
+  const lastJoinPwdRef = useRef<string | undefined>(undefined);
+  useEffect(() => {
+    const sig = new SignalingClient({
+      onStatus: (s) => setSignalStatus(s),
+      onReopen: () => {
+        // 本端断线期间服务端已广播 peer.left，发送端可能已重建会话；
+        // 本端清理旧会话并重新入房，等待发送端新 offer
+        teardownLink();
+        setHasVideo(false);
+        doJoin(lastJoinPwdRef.current);
+      },
+    });
+    signalRef.current = sig;
+
+    const offs = [
+      sig.on("room.state", (payload) => {
+        const r = payload.room as RoomSummary;
+        setRoom(r);
+        setWaitingApproval(false);
+        setPasswordReq(false);
+        setJoining(false);
+      }),
+      sig.on("room.pending", () => {
+        setWaitingApproval(true);
+        setJoining(false);
+      }),
+      sig.on("room.rejected", (payload) => {
+        if (payload.reason === "rejected_by_owner") {
+          toast("房主拒绝了你的加入", "warning");
+          setWaitingApproval(false);
+        }
+      }),
+      sig.on("room.approved", () => {
+        setWaitingApproval(false);
+        toast("房主已批准加入", "success");
+      }),
+      sig.on("peer.joined", (payload) => {
+        const peer = payload.peer as Peer;
+        setRoom((prev) => (prev ? { ...prev, peers: [...prev.peers.filter((p) => p.deviceId !== peer.deviceId), peer] } : prev));
+      }),
+      sig.on("peer.left", (payload) => {
+        const id = String(payload.deviceId);
+        setRoom((prev) => (prev ? { ...prev, peers: prev.peers.filter((p) => p.deviceId !== id) } : prev));
+        if (id === remoteIdRef.current) teardownLink();
+        if (id !== selfId) toast("发送端已离开", "warning");
+      }),
+      sig.on("room.kicked", (payload) => {
+        toast(`已被移出房间：${String(payload.reason ?? "")}`, "danger");
+        teardownLink();
+        setRoom(null);
+        setTimeout(() => (location.hash = "/"), 1200);
+      }),
+      sig.on("room.ended", () => {
+        toast("房间已结束", "warning");
+        teardownLink();
+        setRoom(null);
+        setTimeout(() => (location.hash = "/"), 1200);
+      }),
+      sig.on("rtc.offer", async (payload) => {
+        const from = String(payload.from);
+        if (typeof payload.sdp !== "string") return;
+        try {
+          const link = ensureSession(from);
+          await link.session.handleOffer(payload.sdp);
+        } catch (err) {
+          toast(`协商失败：${(err as Error).message}`, "danger");
+        }
+      }),
+      sig.on("rtc.candidate", async (payload) => {
+        if (!linkRef.current || typeof payload.candidate !== "string") return;
+        await linkRef.current.session.addRemoteCandidate({
+          candidate: payload.candidate,
+          sdpMid: (payload.sdpMid as string | null) ?? null,
+          sdpMLineIndex: (payload.sdpMLineIndex as number | null) ?? null,
+        });
+      }),
+      sig.on("rtc.restart", () => {
+        // 发起端重建（先关闭本地等待新 offer，§6.5）
+        teardownLink();
+        setHasVideo(false);
+      }),
+      sig.on("relay.assign", (payload) => {
+        if (typeof payload.turnUrl !== "string" || !payload.turnUrl) return;
+        iceServersRef.current = turnIceServers(payload.turnUrl, String(payload.username ?? ""), String(payload.credential ?? ""));
+        toast("已分配加密中继", "info");
+        teardownLink(); // 等待发送端以中继重建（rtc.restart → 新 offer）
+        setHasVideo(false);
+      }),
+      sig.on("ctrl.grant", () => {
+        setCtrlGranted(true);
+        setCtrlRequested(false);
+        toast("已获控制权限（在画布上操作可回传）", "success");
+      }),
+      sig.on("ctrl.revoke", () => {
+        setCtrlGranted(false);
+        setCtrlActive(false);
+        toast("控制权限已被收回", "warning");
+      }),
+      sig.on("error", (payload) => {
+        const code = Number(payload.code);
+        const msg = String(payload.message ?? "发生错误");
+        setJoining(false);
+        if (code === 4003) {
+          setPasswordReq(true);
+          return;
+        }
+        if (code === 4010) toast(`${msg}（局域网直连不受影响）`, "warning", 6000);
+        else toast(msg, code >= 5000 ? "danger" : "warning");
+        if (code === 4001 || code === 4002 || code === 4006) setTimeout(() => (location.hash = "/"), 1500);
+      }),
+    ];
+
+    void sig
+      .connect()
+      .then(() => doJoin(password))
+      .catch((err) => toast((err as Error).message, "danger"));
+
+    return () => {
+      for (const off of offs) off();
+      teardownLink();
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      sig.close();
+      signalRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- 会话与数据通道 ----
+
+  function doJoin(pwd?: string): void {
+    const sig = signalRef.current;
+    if (!sig) return;
+    lastJoinPwdRef.current = pwd;
+    setJoining(true);
+    const device: Peer = {
+      deviceId: getDeviceId(),
+      deviceName: getDeviceName(),
+      platform: "web",
+      role: "receiver",
+      caps: webCapability({ deviceName: getDeviceName(), role: "receiver", canCaptureScreen: false }),
+      conn: "none",
+      trust: "pending",
+      joinedAt: Date.now(),
+    };
+    if (joinToken) sig.send("room.join", { kind: "qr", qrToken: joinToken, device });
+    else if (joinCode) sig.send("room.join", { kind: "code", roomCode: joinCode, password: pwd || undefined, device });
+    else {
+      setJoining(false);
+      toast("缺少房间码或二维码参数", "danger");
+      location.hash = "/";
+    }
+  }
+
+  function ensureSession(peerId: string): Link {
+    if (linkRef.current) return linkRef.current;
+    const sig = signalRef.current!;
+    remoteIdRef.current = peerId;
+
+    const session = new PeerSession({
+      peerId,
+      isInitiator: false,
+      iceServers: iceServersRef.current,
+      onLocalDescription: (desc) => sig.send("rtc.answer", { to: peerId, sdp: desc.sdp }),
+      onIceCandidate: (c) => {
+        if (c) sig.send("rtc.candidate", { to: peerId, candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
+      },
+      onRemoteStream: (stream) => {
+        if (videoRef.current) videoRef.current.srcObject = stream;
+        setHasVideo(true);
+        setConnState((prev) => ({ ...prev, state: "connected" }));
+      },
+      onConnectionState: (state, ice) => {
+        const conn: "p2p" | "turn" | "none" =
+          state === "connected" ? (iceServersRef.current.length > 1 ? "turn" : "p2p") : "none";
+        setConnState({ state, conn });
+        if (state === "failed") void onIceFailed();
+      },
+      onDataChannel: (label, ch) => wireChannel(label, ch),
+    });
+
+    const transfer = new FileTransfer({
+      send: (label, data) => session.sendOn(label, data),
+      bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
+      onReceiveProgress: (p) => setFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
+      onFile: (blob, info) => {
+        setFileProg(null);
+        toast(`已收到文件 ${info.name}（${formatBytes(info.size)}），开始下载`, "success");
+        downloadBlob(blob, info.name);
+      },
+      onAbort: (_id, reason) => {
+        setFileProg(null);
+        toast(`文件传输中断：${reason}`, "danger");
+      },
+      onMeta: (_info, ack) => ack(true),
+    });
+
+    const link: Link = { session, transfer, sampler: null, inbox: null };
+    link.sampler = new StatsSampler(session.pc, ({ inbound }) => {
+      if (inbound) setSample(inbound);
+    });
+    linkRef.current = link;
+    setCtrlRequested(false);
+    setCtrlGranted(false);
+    return link;
+  }
+
+  function wireChannel(label: string, ch: RTCDataChannel): void {
+    const link = linkRef.current;
+    if (!link) return;
+    if (label === "file") {
+      ch.onmessage = (ev) => {
+        if (typeof ev.data === "string") link.transfer.handleText(ev.data);
+        else if (ev.data instanceof ArrayBuffer) link.transfer.handleBinary(ev.data);
+        else if (ev.data instanceof Blob) void ev.data.arrayBuffer().then((b) => link.transfer.handleBinary(b));
+      };
+    } else if (label === "meta") {
+      ch.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        try {
+          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number };
+          if (frame.ch === "meta" && frame.t === "latency.sample" && frame.captureTs) {
+            setLatencyMs(Math.max(0, Date.now() - frame.captureTs));
+          }
+        } catch {
+          /* 忽略非 JSON */
+        }
+      };
+    } else if (label === "ctrl") {
+      ch.onopen = () => setCtrlActive((prev) => prev && grantedRef.current);
+    }
+  }
+
+  async function onIceFailed(): Promise<void> {
+    const sig = signalRef.current;
+    if (!sig) return;
+    toast("连接中断，正在申请中继重建…", "warning");
+    sig.send("relay.assign", {});
+    if (remoteIdRef.current) sig.send("rtc.restart", { to: remoteIdRef.current, reason: "ice_failed" });
+    teardownLink();
+    setHasVideo(false);
+    setConnState({ state: "failed", conn: "none" });
+  }
+
+  function teardownLink(): void {
+    linkRef.current?.sampler?.stop();
+    linkRef.current?.session.close();
+    linkRef.current = null;
+    setCtrlRequested(false);
+    setCtrlGranted(false);
+    setCtrlActive(false);
+  }
+
+  // ---- 控制（FR-CTRL-05 能力边界标注）----
+
+  function requestControl(): void {
+    if (!remoteIdRef.current) return;
+    signalRef.current?.send("ctrl.request", { to: remoteIdRef.current, scope: "input" });
+    setCtrlRequested(true);
+    toast("已发送控制请求，等待发送端授权", "info");
+  }
+
+  useEffect(() => {
+    const canvas = canvasElRef.current;
+    if (ctrlGranted && hasVideo && canvas) {
+      if (!detachCaptureRef.current) {
+        detachCaptureRef.current = attachControlCapture(canvas, {
+          enabled: () => grantedRef.current && activeRef.current,
+          send: (frame) => {
+            linkRef.current?.session.sendOn("ctrl", JSON.stringify(frame));
+          },
+        });
+      }
+      return;
+    }
+    detachCaptureRef.current?.();
+    detachCaptureRef.current = null;
+    return undefined;
+  }, [ctrlGranted, hasVideo]);
+
+  useEffect(() => {
+    if (videoRef.current) videoRef.current.muted = muted;
+  }, [muted, hasVideo]);
+
+  // ---- 录制 / 截图 / 文件 ----
+
+  async function toggleRecord(): Promise<void> {
+    const recorder = recRef.current;
+    if (recorder.recording) {
+      const blob = await recorder.stop();
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+      const name = `linkcast-view-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
+      downloadBlob(blob, name);
+      setRec({ recording: false, elapsed: 0, bytes: blob.size });
+      toast(`录制已保存（${formatBytes(blob.size)}）`, "success");
+      return;
+    }
+    const stream = videoRef.current?.srcObject as MediaStream | null;
+    if (!stream || !hasVideo) {
+      toast("暂无可录制的画面", "warning");
+      return;
+    }
+    recorder.start(stream, { audio: true });
+    setRec({ recording: true, elapsed: 0, bytes: 0 });
+    recTimerRef.current = setInterval(() => {
+      setRec((prev) => ({ ...prev, elapsed: recorder.elapsedMs, bytes: recorder.bytes }));
+    }, 1000);
+  }
+
+  async function takeScreenshot(): Promise<void> {
+    if (!videoRef.current) return;
+    const blob = await screenshot(videoRef.current);
+    if (!blob) {
+      toast("截图失败：画面尚未就绪", "warning");
+      return;
+    }
+    const name = `linkcast-${Date.now()}.png`;
+    downloadBlob(blob, name);
+    toast(`截图已保存 ${name}`, "success");
+  }
+
+  async function sendFile(file: File): Promise<void> {
+    const link = linkRef.current;
+    if (!link || !link.session.channelReady) {
+      toast("通道未就绪", "warning");
+      return;
+    }
+    try {
+      await link.transfer.send(file);
+      toast(`文件 ${file.name} 已发送`, "success");
+    } catch (err) {
+      toast(`发送失败：${(err as Error).message}`, "danger");
+    } finally {
+      setFileProg(null);
+    }
+  }
+
+  function hangup(): void {
+    if (recRef.current.recording) void recRef.current.stop();
+    signalRef.current?.send("room.leave", { reason: "hangup" });
+    teardownLink();
+    setRoom(null);
+    setHasVideo(false);
+    location.hash = "/";
+  }
+
+  function diagItems(): DiagItem[] {
+    return [
+      { label: "信令", status: signalStatus === "open" ? "ok" : "fail", detail: signalStatus === "open" ? "已连接" : signalStatus },
+      {
+        label: "画面",
+        status: hasVideo ? "ok" : "warn",
+        detail: hasVideo ? `${sample?.codec ?? ""} · ${sample?.bitrateKbps ?? 0} kbps · ${sample?.fps ?? 0} fps` : waitingApproval ? "等待房主审批" : "未收到画面",
+      },
+      {
+        label: "延迟",
+        status: latencyMs <= 120 ? "ok" : latencyMs <= 300 ? "warn" : "fail",
+        detail: latencyMs > 0 ? `端到端 ${latencyMs}ms（RTT ${sample?.rttMs ?? 0}ms，丢包 ${sample?.lossPct ?? 0}%）` : "测量中",
+      },
+      { label: "连接", status: connState.conn === "p2p" ? "ok" : connState.conn === "turn" ? "warn" : "idle", detail: connState.conn === "turn" ? "经加密中继（跨网计费）" : connState.conn === "p2p" ? "局域网直连（免费）" : connState.state },
+    ];
+  }
+
+  // ---------- JSX ----------
+
+  if (waitingApproval) {
+    return (
+      <div className="page-center">
+        <div className="card" style={{ textAlign: "center" }}>
+          <div className="card-title" style={{ justifyContent: "center" }}>
+            <span className="spinner" /> 等待房主批准加入
+          </div>
+          <p className="caption">房间 {joinCode ?? "（扫码加入）"} · 房主审批后画面自动上屏</p>
+          <button className="btn btn-sm" onClick={() => (location.hash = "/")}>
+            返回首页
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  if (passwordReq) {
+    return (
+      <div className="page-center">
+        <div className="card stack">
+          <div className="card-title">该房间需要密码</div>
+          <input
+            type="password"
+            value={password}
+            onChange={(e) => setPassword(e.target.value)}
+            placeholder="请输入房间密码"
+            onKeyDown={(e) => e.key === "Enter" && doJoin(password)}
+            autoFocus
+          />
+          <button className="btn btn-primary" onClick={() => doJoin(password)}>
+            加入
+          </button>
+          <button className="btn" onClick={() => (location.hash = "/")}>
+            返回
+          </button>
+        </div>
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <div className="card">
+        <div className="card-title">
+          观看 {room ? `房间 ${room.roomCode}` : ""}
+          <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
+          <span className="spacer" />
+          <button className="btn btn-sm" onClick={() => setMuted(!muted)}>
+            {muted ? "🔇 取消静音" : "🔊 静音"}
+          </button>
+          <button className="btn btn-sm" onClick={() => void takeScreenshot()}>
+            📷 截图
+          </button>
+          <button className="btn btn-sm" onClick={() => void toggleRecord()}>
+            {rec.recording ? "■ 停止录制" : "● 录制"}
+          </button>
+          <button className="btn btn-sm btn-danger" onClick={hangup}>
+            挂断
+          </button>
+        </div>
+
+        <CastCanvas
+          ref={videoRef}
+          fit={fit}
+          hasVideo={hasVideo}
+          capture={ctrlGranted}
+          onCaptureRef={(el) => {
+            canvasElRef.current = el;
+          }}
+          placeholder={joining ? "正在加入房间…" : "等待发送端画面（保持此页面打开）"}
+          overlay={
+            <StatsBar
+              latencyMs={latencyMs}
+              bitrateKbps={sample?.bitrateKbps ?? 0}
+              fps={sample?.fps ?? 0}
+              codec={sample?.codec ?? ""}
+              conn={connState.conn}
+              state={connState.state}
+            />
+          }
+        />
+
+        <div className="row" style={{ marginTop: 10 }}>
+          <span className="caption">画面适配</span>
+          <button className={`btn btn-sm ${fit === "fit" ? "btn-primary" : ""}`} onClick={() => setFit("fit")}>
+            等比
+          </button>
+          <button className={`btn btn-sm ${fit === "fill" ? "btn-primary" : ""}`} onClick={() => setFit("fill")}>
+            铺满
+          </button>
+          <button className={`btn btn-sm ${fit === "raw" ? "btn-primary" : ""}`} onClick={() => setFit("raw")}>
+            原始比例
+          </button>
+          <span className="spacer" />
+          {rec.recording && (
+            <span className="tag success">
+              ● 录制 <span className="num">{formatDuration(rec.elapsed)}</span> · <span className="num">{formatBytes(rec.bytes)}</span>
+            </span>
+          )}
+        </div>
+
+        <hr className="sep" />
+        <div className="row">
+          {senderCaps?.control.canReceiveInput ? (
+            ctrlGranted ? (
+              <label className="row caption" style={{ gap: 6 }}>
+                <input type="checkbox" checked={ctrlActive} onChange={(e) => setCtrlActive(e.target.checked)} />
+                控制模式（在画布上点击/滚动/按键将回传；Web 端仅注入发送端页面）
+              </label>
+            ) : (
+              <button className="btn btn-sm" disabled={ctrlRequested} onClick={requestControl}>
+                {ctrlRequested ? "等待授权…" : "请求控制"}
+              </button>
+            )
+          ) : (
+            <span className="tag warning">发送端不支持被控（能力边界）</span>
+          )}
+          <span className="spacer" />
+          <label className="field" style={{ minWidth: 220 }}>
+            发送文件给发送端
+            <input
+              type="file"
+              onChange={(e) => {
+                const f = e.target.files?.[0];
+                if (f) void sendFile(f);
+                e.target.value = "";
+              }}
+            />
+          </label>
+        </div>
+        {fileProg && (
+          <div style={{ marginTop: 8 }}>
+            <div className="caption">
+              {fileProg.name} · <span className="num">{formatBytes(fileProg.sent)}</span> /{" "}
+              <span className="num">{formatBytes(fileProg.total)}</span>
+            </div>
+            <div className="progress">
+              <i style={{ width: `${fileProg.total ? (fileProg.sent / fileProg.total) * 100 : 0}%` }} />
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">同房间设备</div>
+          <PeerList peers={others} selfId={selfId} />
+        </div>
+        <DiagPanel items={diagItems()} />
+      </div>
+    </div>
+  );
+}

@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- v0.1 强制浅色（深色主题随设计规范第二批接入） -->
+    <style name="Theme.LinkCast" parent="Theme.MaterialComponents.Light.NoActionBar">
+        <item name="colorPrimary">@color/lc_primary</item>
+        <item name="colorPrimaryDark">@color/lc_primary_hover</item>
+        <item name="colorAccent">@color/lc_primary</item>
+        <item name="colorSecondary">@color/lc_primary</item>
+        <item name="android:windowBackground">@color/lc_bg</item>
+        <item name="android:statusBarColor">@color/lc_bg</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:textColorPrimary">@color/lc_text</item>
+    </style>
+</resources>

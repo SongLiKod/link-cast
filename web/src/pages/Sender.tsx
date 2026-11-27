@@ -1,0 +1,683 @@
+/**
+ * 发送端页面（§8.1 Web 发送端 / §9 任务 FR-DC、FR-MODE、FR-AV、FR-REC、FR-CTRL）
+ * 创建房间 → 展示二维码/房间码 → 采集共享 → 管理观看端、录制、控制授权、文件发送
+ */
+import { useEffect, useRef, useState } from "react";
+import {
+  FREE_ENTITLEMENT,
+  QUALITY_PRESETS,
+  webCapability,
+  type Capability,
+  type CtrlFrame,
+  type Entitlement,
+  type Peer,
+  type RoomMode,
+  type RoomSummary,
+} from "@linkcast/protocol";
+import { SignalingClient, type SignalStatus } from "../lib/signaling";
+import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSession";
+import { ControlInbox, applyControlFrame } from "../lib/control";
+import { FileTransfer } from "../lib/transfer";
+import { StreamRecorder, downloadBlob, formatBytes, formatDuration } from "../lib/recorder";
+import { sampleOutbound, StatsSampler } from "../lib/stats";
+import { getDeviceId, getDeviceName, joinUrlFor, navigate } from "../lib/device";
+import { toast } from "../lib/toast";
+import { RoomInfo } from "../components/RoomInfo";
+import { PeerList } from "../components/PeerList";
+import { DiagPanel, type DiagItem } from "../components/DiagPanel";
+
+interface ViewerLink {
+  session: PeerSession;
+  inbox: ControlInbox;
+  transfer: FileTransfer;
+  sampler: StatsSampler | null;
+}
+
+function localPeer(role: "sender" | "receiver" | "both", canReceiveInput: boolean): Peer {
+  return {
+    deviceId: getDeviceId(),
+    deviceName: getDeviceName(),
+    platform: "web",
+    role,
+    caps: localCapability(role, canReceiveInput),
+    conn: "none",
+    trust: "trusted",
+    joinedAt: Date.now(),
+  };
+}
+
+function localCapability(role: "sender" | "receiver" | "both", canReceiveInput: boolean): Capability {
+  return webCapability({
+    deviceName: getDeviceName(),
+    role,
+    canCaptureScreen: role !== "receiver",
+    canReceiveInput,
+    version: "0.1.0",
+    build: 1,
+  });
+}
+
+export function SenderPage() {
+  // ---- UI 状态 ----
+  const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
+  const [room, setRoom] = useState<RoomSummary | null>(null);
+  const [pendingPeers, setPendingPeers] = useState<Peer[]>([]);
+  const [sharing, setSharing] = useState(false);
+  const [mode, setMode] = useState<RoomMode>("open");
+  const [password, setPassword] = useState("");
+  const [qualityId, setQualityId] = useState("hd");
+  const [entitlement, setEntitlement] = useState<Entitlement>(FREE_ENTITLEMENT);
+  const [connStates, setConnStates] = useState<Record<string, { state: string; conn: "p2p" | "turn" | "none" }>>({});
+  const [outStats, setOutStats] = useState({ bitrateKbps: 0, fps: 0, codec: "" });
+  const [rec, setRec] = useState({ recording: false, elapsed: 0, bytes: 0 });
+  const [ctrlPending, setCtrlPending] = useState<string[]>([]);
+  const [ctrlGranted, setCtrlGranted] = useState<string[]>([]);
+  const [allowPageCtrl, setAllowPageCtrl] = useState(false);
+  const [ctrlLog, setCtrlLog] = useState<string[]>([]);
+  const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [creating, setCreating] = useState(false);
+
+  // ---- 引用（回调闭包内取最新值）----
+  const signalRef = useRef<SignalingClient | null>(null);
+  const linksRef = useRef(new Map<string, ViewerLink>());
+  const streamRef = useRef<MediaStream | null>(null);
+  const roomRef = useRef<RoomSummary | null>(null);
+  const iceServersRef = useRef<RTCIceServer[]>(defaultIceServers());
+  const grantedRef = useRef<Set<string>>(new Set());
+  const allowCtrlRef = useRef(false);
+  const qualityIdRef = useRef(qualityId);
+  const recRef = useRef(new StreamRecorder());
+  const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  /** 信令重连后是否需要重新入房（room.state 到达时重建会话） */
+  const rejoinPendingRef = useRef(false);
+
+  const selfId = getDeviceId();
+  const viewers = (room?.peers ?? []).filter((p) => p.deviceId !== selfId);
+  const preset = QUALITY_PRESETS.find((p) => p.id === qualityId) ?? QUALITY_PRESETS[2]!;
+
+  useEffect(() => {
+    qualityIdRef.current = qualityId;
+  }, [qualityId]);
+  useEffect(() => {
+    allowCtrlRef.current = allowPageCtrl;
+  }, [allowPageCtrl]);
+  useEffect(() => {
+    grantedRef.current = new Set(ctrlGranted);
+  }, [ctrlGranted]);
+
+  // ---- 信令连接与消息分发 ----
+  useEffect(() => {
+    const sig = new SignalingClient({
+      onStatus: (s) => setSignalStatus(s),
+      onReopen: () => {
+        // 断线后重连：以 qrToken 重新加入同一房间（§6.5 恢复），room.state 到达后重建会话
+        const r = roomRef.current;
+        if (!r) return;
+        rejoinPendingRef.current = true;
+        sig.send("room.join", { kind: "qr", qrToken: r.qrToken, device: localPeer("both", true) });
+      },
+    });
+    signalRef.current = sig;
+    void sig.connect().catch((err) => toast((err as Error).message, "danger"));
+
+    const offs = [
+      sig.on("room.state", (payload) => {
+        const r = payload.room as RoomSummary;
+        roomRef.current = r;
+        setRoom(r);
+        // 信令断线重连后重新入房：房主先收到服务端对旧连接的 peer.left 广播，
+        // 观看端也已关闭其一侧，这里重建全部会话重新 offer（§6.5 恢复）
+        if (rejoinPendingRef.current) {
+          rejoinPendingRef.current = false;
+          rebuildAllSessions();
+          toast("信令已恢复，会话已重建", "info");
+        }
+      }),
+      sig.on("peer.joined", (payload) => {
+        const peer = payload.peer as Peer;
+        setRoom((prev) => (prev ? { ...prev, peers: [...prev.peers.filter((p) => p.deviceId !== peer.deviceId), peer] } : prev));
+        ensureSession(peer.deviceId);
+      }),
+      sig.on("peer.left", (payload) => {
+        const id = String(payload.deviceId);
+        teardownViewer(id);
+        setRoom((prev) => (prev ? { ...prev, peers: prev.peers.filter((p) => p.deviceId !== id) } : prev));
+        setConnStates((prev) => {
+          const next = { ...prev };
+          delete next[id];
+          return next;
+        });
+        setCtrlPending((prev) => prev.filter((x) => x !== id));
+        setCtrlGranted((prev) => prev.filter((x) => x !== id));
+      }),
+      sig.on("room.approval_request", (payload) => {
+        const peer = payload.peer as Peer;
+        setPendingPeers((prev) => (prev.some((p) => p.deviceId === peer.deviceId) ? prev : [...prev, peer]));
+        toast(`设备「${peer.deviceName}」请求加入，待审批`, "info");
+      }),
+      sig.on("rtc.answer", async (payload) => {
+        const link = linksRef.current.get(String(payload.from));
+        if (payload.sdp && typeof payload.sdp === "string") await link?.session.handleAnswer(payload.sdp);
+      }),
+      sig.on("rtc.candidate", async (payload) => {
+        const link = linksRef.current.get(String(payload.from));
+        if (!link || typeof payload.candidate !== "string") return;
+        await link.session.addRemoteCandidate({
+          candidate: payload.candidate,
+          sdpMid: (payload.sdpMid as string | null) ?? null,
+          sdpMLineIndex: (payload.sdpMLineIndex as number | null) ?? null,
+        });
+      }),
+      sig.on("rtc.restart", (payload) => {
+        // 对端发起 ICE restart：立即以当前配置重建并重新 offer，
+        // 不再依赖中继响应（无 TURN 配置时服务端会报 5001，不能让协商卡死）
+        const from = String(payload.from);
+        teardownViewer(from);
+        ensureSession(from);
+      }),
+      sig.on("relay.assign", (payload) => {
+        if (typeof payload.turnUrl !== "string" || !payload.turnUrl) return;
+        iceServersRef.current = turnIceServers(
+          payload.turnUrl,
+          String(payload.username ?? ""),
+          String(payload.credential ?? ""),
+        );
+        toast("已分配加密中继，正在重建连接…", "info");
+        rebuildAllSessions();
+      }),
+      sig.on("ctrl.request", (payload) => {
+        const from = String(payload.from);
+        setCtrlPending((prev) => (prev.includes(from) ? prev : [...prev, from]));
+        toast("观看端请求控制权限", "info");
+      }),
+      sig.on("error", (payload) => {
+        const code = Number(payload.code);
+        const msg = String(payload.message ?? "发生错误");
+        if (code === 4010) toast(`${msg}（局域网投屏不受影响）`, "warning", 6000);
+        else if (code === 4029) toast(msg, "warning");
+        else toast(msg, code >= 5000 ? "danger" : "warning");
+      }),
+      sig.on("entitlement.update", (payload) => {
+        setEntitlement(payload.entitlement as Entitlement);
+      }),
+    ];
+
+    return () => {
+      for (const off of offs) off();
+      for (const [, link] of linksRef.current) link.session.close();
+      linksRef.current.clear();
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      sig.close();
+      signalRef.current = null;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
+  // ---- 延迟采样：每秒向所有观看端发送 captureTs（§6.6 meta 通道）----
+  useEffect(() => {
+    const timer = setInterval(() => {
+      const frame = JSON.stringify({ ch: "meta", t: "latency.sample", captureTs: Date.now() });
+      for (const [, link] of linksRef.current) link.session.sendOn("meta", frame);
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // ---- 会话管理 ----
+
+  function ensureSession(peerId: string): void {
+    const sig = signalRef.current;
+    if (!sig || linksRef.current.has(peerId)) return;
+
+    const session = new PeerSession({
+      peerId,
+      isInitiator: true,
+      localStream: streamRef.current,
+      iceServers: iceServersRef.current,
+      onLocalDescription: (desc) => {
+        sig.send(desc.type === "answer" ? "rtc.answer" : "rtc.offer", { to: peerId, sdp: desc.sdp });
+      },
+      onIceCandidate: (c) => {
+        if (c) sig.send("rtc.candidate", { to: peerId, candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
+      },
+      onRemoteStream: () => undefined,
+      onConnectionState: (state, ice) => {
+        const conn: "p2p" | "turn" | "none" = ice === "connected" || state === "connected" ? (iceServersRef.current.length > 1 ? "turn" : "p2p") : "none";
+        setConnStates((prev) => ({ ...prev, [peerId]: { state, conn } }));
+        if (state === "failed") void onIceFailed(peerId);
+      },
+      onDataChannel: (label, ch) => wireChannel(peerId, label, ch),
+    });
+
+    const inbox = new ControlInbox((frame) => handleCtrlFrame(peerId, frame));
+    const transfer = new FileTransfer({
+      send: (label, data) => session.sendOn(label, data),
+      bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
+      onSendProgress: (p) => setFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
+      onFile: (blob, info) => {
+        setFileProg(null);
+        toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），已保存到本地`, "success");
+        downloadBlob(blob, info.name);
+      },
+      onAbort: (_id, reason) => {
+        setFileProg(null);
+        toast(`文件传输中断：${reason}`, "danger");
+      },
+    });
+
+    linksRef.current.set(peerId, { session, inbox, transfer, sampler: null });
+    setConnStates((prev) => ({ ...prev, [peerId]: { state: "negotiating", conn: "none" } }));
+    void session.createOffer();
+    // 应用当前档位
+    session.applyBitrate(preset.maxBitrateKbps);
+  }
+
+  function wireChannel(peerId: string, label: string, ch: RTCDataChannel): void {
+    const link = linksRef.current.get(peerId);
+    if (!link) return;
+    if (label === "ctrl") {
+      ch.onmessage = (ev) => link.inbox.receive(String(ev.data));
+    } else if (label === "file") {
+      ch.onmessage = (ev) => {
+        if (typeof ev.data === "string") link.transfer.handleText(ev.data);
+        else if (ev.data instanceof ArrayBuffer) link.transfer.handleBinary(ev.data);
+        else if (ev.data instanceof Blob) void ev.data.arrayBuffer().then((b) => link.transfer.handleBinary(b));
+      };
+    }
+    // meta 通道由发送端主动采样，无需监听
+  }
+
+  function handleCtrlFrame(peerId: string, frame: CtrlFrame): void {
+    const desc =
+      frame.t === "pointer"
+        ? `pointer ${frame.x.toFixed(2)},${frame.y.toFixed(2)}`
+        : frame.t === "mouse"
+          ? `mouse ${frame.btn} ${frame.act}${frame.delta !== undefined ? ` ${frame.delta}` : ""}`
+          : frame.t === "key"
+            ? `key ${frame.act} ${frame.code}`
+            : `paste ${frame.text.length} 字`;
+    setCtrlLog((prev) => [`${desc}`, ...prev].slice(0, 6));
+    if (allowCtrlRef.current && grantedRef.current.has(peerId)) {
+      applyControlFrame(frame, document.body);
+    }
+  }
+
+  function teardownViewer(peerId: string): void {
+    const link = linksRef.current.get(peerId);
+    link?.session.close();
+    linksRef.current.delete(peerId);
+  }
+
+  async function onIceFailed(peerId: string): Promise<void> {
+    const sig = signalRef.current;
+    if (!sig) return;
+    toast("P2P 直连失败，尝试申请加密中继…", "warning");
+    sig.send("relay.assign", {});
+    // 服务端未配置中继时不回 relay.assign（5001）：兜底用现有 ICE 重启一次，
+    // 避免协商卡在 failed 状态
+    setTimeout(() => {
+      if (linksRef.current.has(peerId)) {
+        teardownViewer(peerId);
+        ensureSession(peerId);
+      }
+    }, 2000);
+  }
+
+  /** 中继凭证到位后重建全部会话（先关闭旧 PC 再以 TURN 重新建连） */
+  function rebuildAllSessions(): void {
+    const ids = [...linksRef.current.keys()];
+    for (const id of ids) teardownViewer(id);
+    const peers = roomRef.current?.peers ?? [];
+    for (const p of peers) {
+      if (p.deviceId !== selfId) ensureSession(p.deviceId);
+    }
+  }
+
+  // ---- 房间与采集 ----
+
+  async function createRoom(): Promise<void> {
+    const sig = signalRef.current;
+    if (!sig) throw new Error("信令未连接");
+    const device = localPeer("both", true);
+    sig.send("room.create", { mode, password: password || undefined, device });
+    const { payload } = await sig.waitFor("room.state", 6000);
+    const r = payload.room as RoomSummary;
+    roomRef.current = r;
+    setRoom(r);
+    toast(`房间已创建（${r.roomCode}）`, "success");
+  }
+
+  async function startShare(): Promise<void> {
+    if (creating) return;
+    if (preset.requiresEntitlement && !entitlement.features.ultrahd) {
+      toast("该档位为进阶能力，基础 1080p 永久免费", "warning");
+      return;
+    }
+    setCreating(true);
+    try {
+      const stream = await navigator.mediaDevices.getDisplayMedia({
+        video: { frameRate: { ideal: preset.fps, max: preset.fps } },
+        audio: true,
+      });
+      streamRef.current = stream;
+      stream.getVideoTracks()[0]?.addEventListener("ended", () => {
+        setSharing(false);
+        stopAllViewers();
+        toast("已停止共享", "info");
+      });
+      setSharing(true);
+
+      if (!roomRef.current) await createRoom();
+      else rebuildAllSessions(); // 重新共享：为已有观看端换轨重建
+
+      const t = stream.getVideoTracks()[0];
+      void t?.applyConstraints({ frameRate: { ideal: preset.fps, max: preset.fps } }).catch(() => undefined);
+    } catch (err) {
+      const name = (err as Error).name;
+      if (name === "NotAllowedError") toast("已取消共享或权限被拒绝", "warning");
+      else toast(`共享失败：${(err as Error).message}`, "danger");
+      setSharing(false);
+    } finally {
+      setCreating(false);
+    }
+  }
+
+  function stopAllViewers(): void {
+    for (const id of [...linksRef.current.keys()]) teardownViewer(id);
+  }
+
+  function stopShare(): void {
+    streamRef.current?.getTracks().forEach((t) => t.stop());
+    streamRef.current = null;
+    setSharing(false);
+    stopAllViewers();
+    setOutStats({ bitrateKbps: 0, fps: 0, codec: "" });
+  }
+
+  function hangup(): void {
+    stopShare();
+    if (recRef.current.recording) void recRef.current.stop();
+    signalRef.current?.send("room.leave", { reason: "hangup" });
+    roomRef.current = null;
+    setRoom(null);
+    setPendingPeers([]);
+    toast("已结束投屏", "info");
+    navigate("/");
+  }
+
+  async function changeQuality(id: string): Promise<void> {
+    const next = QUALITY_PRESETS.find((p) => p.id === id);
+    if (!next) return;
+    if (next.requiresEntitlement && !entitlement.features.ultrahd) {
+      toast("该档位为进阶能力（4K/120fps），基础 1080p 不锁", "warning");
+      return;
+    }
+    setQualityId(id);
+    for (const [, link] of linksRef.current) link.session.applyBitrate(next.maxBitrateKbps);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track) {
+      try {
+        await track.applyConstraints({ frameRate: { ideal: next.fps, max: next.fps } });
+        toast(`已切换到「${next.label}」`, "success");
+      } catch {
+        toast("当前采集源不支持该帧率", "warning");
+      }
+    }
+  }
+
+  // ---- 录制（FR-REC-01/03，本地落盘）----
+
+  async function toggleRecord(): Promise<void> {
+    const recorder = recRef.current;
+    if (recorder.recording) {
+      const blob = await recorder.stop();
+      if (recTimerRef.current) clearInterval(recTimerRef.current);
+      recTimerRef.current = null;
+      const name = `linkcast-${new Date().toISOString().replace(/[:.]/g, "-")}.webm`;
+      downloadBlob(blob, name);
+      setRec({ recording: false, elapsed: 0, bytes: blob.size });
+      toast(`录制已保存 ${name}（${formatBytes(blob.size)}）`, "success");
+      return;
+    }
+    if (!streamRef.current) {
+      toast("请先开始共享", "warning");
+      return;
+    }
+    recorder.start(streamRef.current, { audio: true });
+    setRec({ recording: true, elapsed: 0, bytes: 0 });
+    recTimerRef.current = setInterval(() => {
+      setRec((prev) => ({ ...prev, elapsed: recorder.elapsedMs, bytes: recorder.bytes }));
+    }, 1000);
+  }
+
+  async function sendFileToViewers(file: File): Promise<void> {
+    const links = [...linksRef.current.values()].filter((l) => l.session.channelReady);
+    if (links.length === 0) {
+      toast("暂无已连接的观看端", "warning");
+      return;
+    }
+    for (const link of links) {
+      try {
+        await link.transfer.send(file);
+        toast(`文件 ${file.name} 已发送给观看端`, "success");
+      } catch (err) {
+        toast(`发送失败：${(err as Error).message}`, "danger");
+      }
+    }
+    setFileProg(null);
+  }
+
+  // ---- 控制授权（FR-CTRL）----
+
+  function grantControl(deviceId: string): void {
+    signalRef.current?.send("ctrl.grant", { to: deviceId, scope: "input" });
+    setCtrlGranted((prev) => (prev.includes(deviceId) ? prev : [...prev, deviceId]));
+    setCtrlPending((prev) => prev.filter((x) => x !== deviceId));
+    toast("已授予控制权限", "success");
+  }
+
+  function denyControl(deviceId: string): void {
+    signalRef.current?.send("ctrl.revoke", { to: deviceId, scope: "input" });
+    setCtrlPending((prev) => prev.filter((x) => x !== deviceId));
+  }
+
+  function approveJoin(deviceId: string): void {
+    signalRef.current?.send("room.approve", { deviceId });
+    setPendingPeers((prev) => prev.filter((p) => p.deviceId !== deviceId));
+  }
+
+  function rejectJoin(deviceId: string): void {
+    signalRef.current?.send("room.reject", { deviceId });
+    setPendingPeers((prev) => prev.filter((p) => p.deviceId !== deviceId));
+  }
+
+  // ---- 出站码率/帧率显示（§9.3 FR-AV-07）----
+  useEffect(() => {
+    const timer = setInterval(async () => {
+      const first = [...linksRef.current.values()][0];
+      if (!first) {
+        setOutStats((prev) => (prev.bitrateKbps === 0 && prev.fps === 0 ? prev : { bitrateKbps: 0, fps: 0, codec: "" }));
+        return;
+      }
+      try {
+        const s = await sampleOutbound(first.session.pc, null);
+        if (s) setOutStats((prev) => ({ ...prev, bitrateKbps: s.bitrateKbps, fps: s.fps }));
+      } catch {
+        /* 采样失败忽略 */
+      }
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  // ---- 诊断（NFR-USAB-02）----
+  function diagItems(): DiagItem[] {
+    const connected = Object.values(connStates).filter((c) => c.state === "connected").length;
+    const turn = iceServersRef.current.length > 1;
+    return [
+      { label: "信令", status: signalStatus === "open" ? "ok" : "fail", detail: signalStatus === "open" ? "WebSocket 已连接" : `状态：${signalStatus}` },
+      { label: "采集", status: sharing ? "ok" : "warn", detail: sharing ? "屏幕共享中" : "未共享（点击开始投屏授权）" },
+      { label: "连接", status: connected > 0 ? "ok" : viewers.length > 0 ? "warn" : "idle", detail: `观看端 ${viewers.length} · 已连接 ${connected}` },
+      { label: "网络", status: turn ? "warn" : "ok", detail: turn ? "经加密中继（跨网计费入口）" : "局域网直连（永久免费）" },
+    ];
+  }
+
+  // ---------- JSX ----------
+
+  if (!room) {
+    return (
+      <div className="page-center stack">
+        <div className="card">
+          <div className="card-title">创建投屏</div>
+          <div className="stack">
+            <label className="field">
+              准入方式
+              <select value={mode} onChange={(e) => setMode(e.target.value as RoomMode)}>
+                <option value="open">开放（凭码即可加入）</option>
+                <option value="password">密码保护</option>
+                <option value="approval">需我审批</option>
+              </select>
+            </label>
+            {mode === "password" && (
+              <label className="field">
+                房间密码（至少 4 位）
+                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="用于加入验证" />
+              </label>
+            )}
+            <button
+              className="btn btn-primary btn-lg"
+              disabled={creating || signalStatus === "closed"}
+              onClick={() => void startShare()}
+            >
+              {creating ? <span className="spinner" /> : null} 开始投屏（选择屏幕/窗口）
+            </button>
+            <div className="caption">
+              采集权限由浏览器弹窗确认；局域网直连、1080p、录制与扫码接收全部免费，不设水印与时长墙。
+              {signalStatus !== "open" && <span className="tag warning">信令：{signalStatus}</span>}
+            </div>
+          </div>
+        </div>
+        <DiagPanel items={diagItems()} />
+      </div>
+    );
+  }
+
+  return (
+    <div className="stack">
+      <div className="card">
+        <div className="card-title">
+          房间信息
+          <span className={`tag ${sharing ? "success" : "warning"}`}>{sharing ? "共享中" : "未共享"}</span>
+          <span className="tag primary">观看端 {viewers.length}</span>
+          <span className="spacer" />
+          <button className="btn btn-sm" onClick={() => (sharing ? stopShare() : void startShare())}>
+            {sharing ? "停止共享" : "重新共享"}
+          </button>
+          <button className="btn btn-sm" onClick={() => void toggleRecord()}>
+            {rec.recording ? "■ 停止录制" : "● 开始录制"}
+          </button>
+          <button className="btn btn-sm btn-danger" onClick={hangup}>
+            结束投屏
+          </button>
+        </div>
+        <RoomInfo roomCode={room.roomCode} joinUrl={joinUrlFor(room.qrToken)} expiresAt={room.expiresAt} mode={room.mode} />
+        {rec.recording && (
+          <div className="caption" style={{ marginTop: 8 }}>
+            录制中 <span className="num">{formatDuration(rec.elapsed)}</span> ·{" "}
+            <span className="num">{formatBytes(rec.bytes)}</span>（本地保存，不经云端）
+          </div>
+        )}
+        <div className="row" style={{ marginTop: 8 }}>
+          <span className="tag success">
+            码率 <span className="num">{outStats.bitrateKbps}</span> kbps
+          </span>
+          <span className="tag success">
+            帧率 <span className="num">{outStats.fps}</span> fps
+          </span>
+        </div>
+      </div>
+
+      <div className="grid-2">
+        <div className="card">
+          <div className="card-title">参数与传输</div>
+          <div className="stack">
+            <label className="field">
+              画质档位（基础 1080p 永久免费）
+              <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
+                {QUALITY_PRESETS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                    {p.requiresEntitlement ? "（进阶）" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
+              发送文件给观看端
+              <input
+                type="file"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void sendFileToViewers(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            {fileProg && (
+              <div>
+                <div className="caption">
+                  {fileProg.name} · <span className="num">{formatBytes(fileProg.sent)}</span> /{" "}
+                  <span className="num">{formatBytes(fileProg.total)}</span>
+                </div>
+                <div className="progress">
+                  <i style={{ width: `${fileProg.total ? (fileProg.sent / fileProg.total) * 100 : 0}%` }} />
+                </div>
+              </div>
+            )}
+            <label className="row caption" style={{ gap: 6 }}>
+              <input type="checkbox" checked={allowPageCtrl} onChange={(e) => setAllowPageCtrl(e.target.checked)} />
+              允许被控端注入本页（Web 演示，系统级注入需原生客户端）
+            </label>
+          </div>
+          <hr className="sep" />
+          <div className="caption">控制事件日志</div>
+          <div className="caption num" style={{ minHeight: 40 }}>
+            {ctrlLog.length === 0 ? "暂无控制事件" : ctrlLog.map((l, i) => <div key={i}>{l}</div>)}
+          </div>
+        </div>
+
+        <div className="card">
+          <div className="card-title">
+            设备列表
+            {ctrlPending.length > 0 && <span className="tag warning">{ctrlPending.length} 个控制请求</span>}
+          </div>
+          <PeerList
+            peers={viewers}
+            selfId={selfId}
+            pending={pendingPeers}
+            onApprove={approveJoin}
+            onReject={rejectJoin}
+            onKick={(id) => signalRef.current?.send("room.kick", { deviceId: id })}
+            extra={(p) =>
+              ctrlPending.includes(p.deviceId) ? (
+                <span className="actions">
+                  <button className="btn btn-sm btn-primary" onClick={() => grantControl(p.deviceId)}>
+                    允许控制
+                  </button>
+                  <button className="btn btn-sm" onClick={() => denyControl(p.deviceId)}>
+                    拒绝
+                  </button>
+                </span>
+              ) : ctrlGranted.includes(p.deviceId) ? (
+                <span className="tag success">控制中</span>
+              ) : null
+            }
+          />
+        </div>
+      </div>
+
+      <DiagPanel items={diagItems()} />
+    </div>
+  );
+}
+

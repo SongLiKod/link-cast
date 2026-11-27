@@ -1,0 +1,96 @@
+import { useEffect, useState, useSyncExternalStore } from "react";
+import { readRoute, navigate, getDeviceName, setDeviceName } from "./lib/device";
+import { useToasts } from "./lib/toast";
+import { HomePage } from "./pages/Home";
+import { SenderPage } from "./pages/Sender";
+import { ReceiverPage } from "./pages/Receiver";
+import "./styles/tokens.css";
+import "./styles/app.css";
+
+function useHashRoute(): { path: string; params: URLSearchParams } {
+  return useSyncExternalStore(
+    (cb) => {
+      window.addEventListener("hashchange", cb);
+      return () => window.removeEventListener("hashchange", cb);
+    },
+    () => readRoute(),
+    () => readRoute(),
+  );
+}
+
+type Theme = "light" | "dark";
+
+function loadTheme(): Theme {
+  return (localStorage.getItem("linkcast.theme") as Theme) ?? "light";
+}
+function loadElder(): boolean {
+  return localStorage.getItem("linkcast.elder") === "1";
+}
+
+export function App() {
+  const route = useHashRoute();
+  const toasts = useToasts();
+  const [theme, setTheme] = useState<Theme>(loadTheme);
+  const [elder, setElder] = useState<boolean>(loadElder);
+  const [deviceName, setName] = useState<string>(getDeviceName());
+
+  // 主题与长辈模式（§13.4）
+  useEffect(() => {
+    document.documentElement.dataset.theme = theme;
+    localStorage.setItem("linkcast.theme", theme);
+  }, [theme]);
+  useEffect(() => {
+    document.documentElement.style.setProperty("--scale", elder ? "1.25" : "1");
+    localStorage.setItem("linkcast.elder", elder ? "1" : "0");
+  }, [elder]);
+
+  const isSend = route.path === "/send";
+  const isRecv = route.path.startsWith("/join") || route.path.startsWith("/j/");
+
+  let page: JSX.Element;
+  if (isSend) page = <SenderPage />;
+  else if (isRecv) page = <ReceiverPage route={route} />;
+  else page = <HomePage />;
+
+  return (
+    <div className="app-shell">
+      <header className="app-header">
+        <span className="app-logo">⦿ LinkCast 联投</span>
+        <nav className="row">
+          <button className="btn btn-sm" onClick={() => navigate("/")}>
+            首页
+          </button>
+          <button className={`btn btn-sm ${isSend ? "btn-primary" : ""}`} onClick={() => navigate("/send")}>
+            发送端
+          </button>
+        </nav>
+        <div className="app-sub">
+          <button className="btn btn-sm" title="长辈简易模式" aria-pressed={elder} onClick={() => setElder(!elder)}>
+            Aa 长辈模式
+          </button>
+          <button className="btn btn-sm" title="切换浅色/深色主题" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
+            {theme === "light" ? "☾ 深色" : "☀ 浅色"}
+          </button>
+          <input
+            type="text"
+            value={deviceName}
+            style={{ width: 150 }}
+            onChange={(e) => setName(e.target.value)}
+            onBlur={(e) => setDeviceName(e.target.value)}
+            aria-label="设备名称"
+          />
+        </div>
+      </header>
+
+      {page}
+
+      <div className="toast-wrap" aria-live="polite">
+        {toasts.map((t) => (
+          <div key={t.id} className={`toast ${t.kind === "info" ? "" : t.kind}`}>
+            {t.text}
+          </div>
+        ))}
+      </div>
+    </div>
+  );
+}

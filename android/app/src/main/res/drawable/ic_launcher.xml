@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 启动图标：主色圆底 + 白色投屏符号 -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="48dp"
+    android:height="48dp"
+    android:viewportWidth="48"
+    android:viewportHeight="48">
+    <path
+        android:fillColor="#2584FF"
+        android:pathData="M0,24 a24,24 0 1,0 48,0 a24,24 0 1,0 -48,0" />
+    <path
+        android:fillColor="#FFFFFF"
+        android:pathData="M14,16 h20 a2,2 0 0,1 2,2 v12 a2,2 0 0,1 -2,2 h-6 l-4,4 l-4,-4 h-6 a2,2 0 0,1 -2,-2 v-12 a2,2 0 0,1 2,-2 z M17,20 v8 h14 v-8 z" />
+</vector>

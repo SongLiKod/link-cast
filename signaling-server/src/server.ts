@@ -1,0 +1,553 @@
+/**
+ * LinkCast 信令与房间服务
+ * 职责：房间管理、设备匹配、SDP/ICE 转发、控制权转发、中继凭证签发、心跳与限流。
+ * 约束：不承载媒体、不落媒体内容（§3.1 服务层规则）。
+ */
+import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import type { AddressInfo } from "node:net";
+import { WebSocketServer, type WebSocket } from "ws";
+import {
+  ErrorCode,
+  HEARTBEAT_TIMEOUT_MS,
+  envelope,
+  isPeer,
+  isRtcSignal,
+  parseEnvelope,
+  type ClientMessageType,
+  type CreateRoomReq,
+  type CtrlReq,
+  type Entitlement,
+  type JoinRoomReq,
+  type Peer,
+  type RoomKickReq,
+  type RtcSignal,
+  type RoomApproveReq,
+  type RoomRejectReq,
+  type RoomLeaveReq,
+  type StatsReport,
+  FREE_ENTITLEMENT,
+} from "@linkcast/protocol";
+import type { ServerConfig } from "./config.ts";
+import { RoomRegistry, type ClientConn, type Room } from "./room.ts";
+import { SlidingWindowLimiter } from "./rateLimit.ts";
+import { createLogger, genId, turnCredential, type Logger } from "./util.ts";
+
+export interface AppServer {
+  http: HttpServer;
+  wss: WebSocketServer;
+  rooms: RoomRegistry;
+  listen(port?: number, host?: string): Promise<number>;
+  port(): number;
+  close(): Promise<void>;
+}
+
+const RTC_TYPES = new Set(["rtc.offer", "rtc.answer", "rtc.candidate", "rtc.restart"]);
+const CTRL_TYPES = new Set(["ctrl.request", "ctrl.grant", "ctrl.revoke"]);
+
+export function createAppServer(config: ServerConfig): AppServer {
+  const log = createLogger(config.logLevel, "signaling");
+  const rooms = new RoomRegistry();
+  const connBySocket = new Map<WebSocket, ClientConn>();
+  const connByDevice = new Map<string, ClientConn>();
+  const entitlements = new Map<string, Entitlement>();
+
+  // 限流：加入总频率 60/分钟/来源；**无效房间码/密码** 10 次/分钟/来源（防爆破，§6.8）；
+  // 连接级消息速率
+  const joinLimiter = new SlidingWindowLimiter(60, 60_000);
+  const invalidJoinLimiter = new SlidingWindowLimiter(10, 60_000);
+  const msgLimiter = new SlidingWindowLimiter(120, 10_000);
+
+  const http: HttpServer = createHttpServer((req, res) => {
+    const url = req.url ?? "/";
+    res.setHeader("content-type", "application/json; charset=utf-8");
+    if (url === "/healthz") {
+      res.end(JSON.stringify({ ok: true, rooms: rooms.size, peers: connByDevice.size, uptime: process.uptime() }));
+      return;
+    }
+    if (url === "/stats") {
+      res.end(
+        JSON.stringify({
+          rooms: rooms.all().map((r) => ({ roomCode: r.roomCode, peers: r.size, mode: r.mode, expiresAt: r.expiresAt })),
+          devices: [...connByDevice.values()].map((c) => ({
+            deviceId: c.deviceId,
+            platform: c.peer.platform,
+            room: c.roomId ?? null,
+            stats: c.lastStats ?? null,
+          })),
+        }),
+      );
+      return;
+    }
+    res.statusCode = 404;
+    res.end(JSON.stringify({ error: "not_found" }));
+  });
+
+  const wss = new WebSocketServer({ server: http, maxPayload: 256 * 1024 });
+
+  // ---------- 发送工具 ----------
+
+  function send(conn: ClientConn, type: string, payload: unknown): void {
+    if (conn.ws.readyState !== conn.ws.OPEN) return;
+    conn.ws.send(JSON.stringify(envelope(type, payload)));
+  }
+
+  function sendError(conn: ClientConn, code: number, message: string, retryable = false): void {
+    send(conn, "error", { code, message, retryable });
+  }
+
+  function roomOf(conn: ClientConn): Room | undefined {
+    return conn.roomId ? rooms.byId(conn.roomId) : undefined;
+  }
+
+  function broadcastRoom(room: Room, type: string, payload: unknown, exceptDeviceId?: string): void {
+    for (const member of room.peersList) {
+      if (member.deviceId === exceptDeviceId) continue;
+      send(member, type, payload);
+    }
+  }
+
+  function pushPeerLeft(room: Room, deviceId: string, reason: string): void {
+    broadcastRoom(room, "peer.left", { deviceId, reason });
+  }
+
+  function entitlementOf(deviceId: string): Entitlement {
+    const cached = entitlements.get(deviceId);
+    if (cached) return cached;
+    // MVP：内存默认权益（生产替换为数据库/权益服务）
+    const ent: Entitlement = {
+      ...FREE_ENTITLEMENT,
+      relayQuotaBytes: config.relayFreeQuotaBytes,
+    };
+    entitlements.set(deviceId, ent);
+    return ent;
+  }
+
+  function leaveRoom(conn: ClientConn, reason: string): void {
+    const room = roomOf(conn);
+    conn.roomId = undefined;
+    conn.isOwner = false;
+    conn.pending = false;
+    if (!room) return;
+    room.leave(conn.deviceId);
+    pushPeerLeft(room, conn.deviceId, reason);
+    if (room.empty) {
+      rooms.delete(room.roomId);
+      log.info(`room ${room.roomCode} closed (empty)`);
+    }
+  }
+
+  // ---------- 消息处理 ----------
+
+  function handleCreate(conn: ClientConn, payload: CreateRoomReq): void {
+    const device = payload?.device;
+    if (!isPeer(device)) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "invalid device payload");
+      return;
+    }
+    if (roomOf(conn)) leaveRoom(conn, "recreate");
+    checkDuplicateDevice(conn, device);
+    attachPeer(conn, device);
+    if (payload.mode !== "open" && payload.mode !== "approval" && payload.mode !== "password") {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "invalid room mode");
+      return;
+    }
+    let room: Room;
+    try {
+      room = rooms.create(conn, {
+        mode: payload.mode,
+        password: typeof payload.password === "string" ? payload.password : undefined,
+        ttlMs: typeof payload.ttlMs === "number" ? payload.ttlMs : undefined,
+        maxPeers: typeof payload.maxPeers === "number" ? Math.min(Math.max(payload.maxPeers, 1), 16) : undefined,
+      });
+    } catch (err) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, (err as Error).message);
+      return;
+    }
+    conn.isOwner = true;
+    log.info(`room created ${room.roomCode} mode=${room.mode} by=${conn.deviceId}`);
+    send(conn, "room.state", { room: room.summary() });
+    send(conn, "entitlement.update", { entitlement: entitlementOf(conn.deviceId) });
+  }
+
+  function handleJoin(conn: ClientConn, payload: JoinRoomReq): void {
+    const device = payload?.device;
+    if (!isPeer(device)) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "invalid device payload");
+      return;
+    }
+
+    const source = conn.remoteAddr ?? "unknown";
+    if (!joinLimiter.try(source)) {
+      sendError(conn, ErrorCode.RATE_LIMITED, "加入请求过于频繁，请稍后再试", true);
+      return;
+    }
+
+    /** 无效尝试（不存在的房间码/错误密码）计入防爆破限流 */
+    const rejectJoin = (code: number, message: string, retryable = false): void => {
+      if (!invalidJoinLimiter.try(source)) {
+        sendError(conn, ErrorCode.RATE_LIMITED, "尝试过于频繁，请稍后再试", true);
+        return;
+      }
+      sendError(conn, code, message, retryable);
+    };
+
+    let room: Room | undefined;
+    if (payload.kind === "code") {
+      const code = String(payload.roomCode ?? "");
+      if (!/^\d{6}$/.test(code)) {
+        rejectJoin(ErrorCode.INVALID_MESSAGE, "房间码应为 6 位数字");
+        return;
+      }
+      room = rooms.byCode(code);
+      if (!room) {
+        rejectJoin(ErrorCode.ROOM_NOT_FOUND, "房间不存在");
+        return;
+      }
+    } else if (payload.kind === "qr") {
+      const token = String(payload.qrToken ?? "");
+      if (token.length < 8 || token.length > 96) {
+        sendError(conn, ErrorCode.INVALID_MESSAGE, "无效二维码载荷");
+        return;
+      }
+      room = rooms.byQr(token);
+      if (!room) {
+        rejectJoin(ErrorCode.ROOM_NOT_FOUND, "二维码已失效", true);
+        return;
+      }
+    } else {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "invalid join kind");
+      return;
+    }
+
+    if (room.expired) {
+      rooms.delete(room.roomId);
+      sendError(conn, ErrorCode.ROOM_EXPIRED, "房间已过期");
+      return;
+    }
+    if (room.state === "closed") {
+      sendError(conn, ErrorCode.ROOM_CLOSED, "房间已结束");
+      return;
+    }
+    if (roomOf(conn)) leaveRoom(conn, "switch");
+
+    // 同设备重复连接：关闭旧 socket（断线残留/多开冲突）
+    checkDuplicateDevice(conn, device);
+    attachPeer(conn, device);
+
+    const joinPassword = "password" in payload && typeof payload.password === "string" ? payload.password : undefined;
+    if (!room.verifyPassword(joinPassword)) {
+      rejectJoin(ErrorCode.ROOM_PASSWORD_WRONG, "房间密码错误");
+      return;
+    }
+
+    if (room.mode === "approval" && device.deviceId !== room.ownerDeviceId) {
+      const accepted = room.addPending(conn);
+      if (!accepted) {
+        sendError(conn, ErrorCode.ROOM_FULL, "房间已满员");
+        return;
+      }
+      const owner = room.peersList.find((c) => c.deviceId === room.ownerDeviceId);
+      if (owner) send(owner, "room.approval_request", { peer: conn.peer });
+      send(conn, "room.pending", { reason: "pending", roomId: room.roomId });
+      send(conn, "room.state", { room: { ...room.summary(), peers: [] } });
+      log.info(`peer ${device.deviceId} pending approval in ${room.roomCode}`);
+      return;
+    }
+
+    if (room.size >= room.maxPeers) {
+      sendError(conn, ErrorCode.ROOM_FULL, "房间已满员");
+      return;
+    }
+
+    room.join(conn);
+    send(conn, "room.state", { room: room.summary() });
+    send(conn, "entitlement.update", { entitlement: entitlementOf(conn.deviceId) });
+    broadcastRoom(room, "peer.joined", { peer: conn.peer }, conn.deviceId);
+    log.info(`peer ${device.deviceId}(${device.platform}) joined ${room.roomCode}`);
+  }
+
+  /** 同 deviceId 二次连接：关闭旧连接（断线残留/多开冲突） */
+  function checkDuplicateDevice(conn: ClientConn, device: Peer): void {
+    const existing = connByDevice.get(device.deviceId);
+    if (existing && existing !== conn) {
+      send(existing, "room.kicked", { reason: "duplicate_device" });
+      existing.ws.close(4011, "duplicate device");
+    }
+  }
+
+  function attachPeer(conn: ClientConn, device: Peer): void {
+    if (conn.deviceId !== device.deviceId) {
+      connByDevice.delete(conn.deviceId);
+      conn.deviceId = device.deviceId;
+    }
+    conn.peer = device;
+    connByDevice.set(device.deviceId, conn);
+  }
+
+  function requireRoom(conn: ClientConn): Room | undefined {
+    const room = roomOf(conn);
+    if (!room) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "尚未加入房间");
+      return undefined;
+    }
+    return room;
+  }
+
+  function handleApprove(conn: ClientConn, payload: RoomApproveReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (conn.deviceId !== room.ownerDeviceId) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "仅房主可审批");
+      return;
+    }
+    const approved = room.approve(String(payload?.deviceId ?? ""));
+    if (!approved) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "该设备不在待审列表");
+      return;
+    }
+    send(approved, "room.approved", { roomId: room.roomId });
+    send(approved, "room.state", { room: room.summary() });
+    send(approved, "entitlement.update", { entitlement: entitlementOf(approved.deviceId) });
+    broadcastRoom(room, "peer.joined", { peer: approved.peer }, approved.deviceId);
+    log.info(`approved ${approved.deviceId} into ${room.roomCode}`);
+  }
+
+  function handleReject(conn: ClientConn, payload: RoomRejectReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (conn.deviceId !== room.ownerDeviceId) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "仅房主可审批");
+      return;
+    }
+    const rejected = room.reject(String(payload?.deviceId ?? ""));
+    if (rejected) send(rejected, "room.rejected", { reason: "rejected_by_owner" });
+  }
+
+  function handleKick(conn: ClientConn, payload: RoomKickReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (conn.deviceId !== room.ownerDeviceId) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "仅房主可踢除设备");
+      return;
+    }
+    const target = String(payload?.deviceId ?? "");
+    if (target === conn.deviceId) return;
+    const victim = room.peersList.find((c) => c.deviceId === target) ?? room.pendingList.find((c) => c.deviceId === target);
+    if (!victim) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "设备不在此房间");
+      return;
+    }
+    send(victim, "room.kicked", { reason: "kicked_by_owner" });
+    leaveRoom(victim, "kicked");
+    victim.ws.close(4003, "kicked");
+    log.info(`kicked ${target} from ${room.roomCode}`);
+  }
+
+  function handleLeave(conn: ClientConn, payload: RoomLeaveReq): void {
+    leaveRoom(conn, payload?.reason ?? "leave");
+  }
+
+  function handleRtc(conn: ClientConn, type: ClientMessageType, payload: RtcSignal): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (!isRtcSignal(payload)) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "invalid rtc payload");
+      return;
+    }
+    const target = room.peersList.find((c) => c.deviceId === payload.to);
+    if (!target) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "目标设备不在线", true);
+      return;
+    }
+    // 透传 SDP/ICE；附 from 供对端识别，服务端不解析媒体内容
+    send(target, type, { ...payload, from: conn.deviceId });
+  }
+
+  function handleCtrl(conn: ClientConn, type: ClientMessageType, payload: CtrlReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    const target = room.peersList.find((c) => c.deviceId === payload?.to);
+    if (!target) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "目标设备不在线", true);
+      return;
+    }
+    if (type === "ctrl.grant" && target.deviceId === room.ownerDeviceId) {
+      // 允许：被控端自己授予
+    }
+    send(target, type, { ...payload, from: conn.deviceId });
+  }
+
+  function handleRelayAssign(conn: ClientConn): void {
+    const ent = entitlementOf(conn.deviceId);
+    if (config.relayRequiresEntitlement && !ent.features.relay && ent.relayUsedBytes >= ent.relayQuotaBytes) {
+      sendError(conn, ErrorCode.NEED_ENTITLEMENT, "跨网中继额度已用尽（局域网直连不受影响）");
+      return;
+    }
+    if (!config.turnUrl || !config.turnSecret) {
+      sendError(conn, ErrorCode.TURN_ASSIGN_FAILED, "中继服务未配置", true);
+      return;
+    }
+    const expireEpoch = Math.floor(Date.now() / 1000) + config.turnTtlSec;
+    const { username, credential } = turnCredential(config.turnSecret, expireEpoch, conn.deviceId);
+    send(conn, "relay.assign", {
+      turnUrl: config.turnUrl,
+      username,
+      credential,
+      ttl: config.turnTtlSec,
+      requiresEntitlement: config.relayRequiresEntitlement,
+    });
+    log.debug(`relay assigned to ${conn.deviceId}`);
+  }
+
+  // ---------- 连接生命周期 ----------
+
+  wss.on("connection", (ws, req) => {
+    const deviceId = `anon_${genId("c").slice(2)}`; // 首条消息前的占位
+    const conn: ClientConn = {
+      deviceId,
+      ws,
+      peer: undefined as unknown as Peer,
+      pending: false,
+      lastBeatAt: Date.now(),
+      isOwner: false,
+      remoteAddr: req.socket.remoteAddress ?? undefined,
+    };
+    connBySocket.set(ws, conn);
+    log.debug(`ws connected from ${req.socket.remoteAddress}`);
+
+    ws.on("message", (data, isBinary) => {
+      if (isBinary) {
+        sendError(conn, ErrorCode.INVALID_MESSAGE, "仅接受文本信令");
+        return;
+      }
+      if (!msgLimiter.try(conn.deviceId)) {
+        sendError(conn, ErrorCode.RATE_LIMITED, "消息过于频繁", true);
+        ws.close(4029, "rate limited");
+        return;
+      }
+      const parsed = parseEnvelope(data.toString());
+      if (!parsed.ok) {
+        sendError(conn, ErrorCode.INVALID_MESSAGE, `信封无效: ${parsed.reason}`);
+        return;
+      }
+      const { type, payload } = parsed.env;
+      conn.lastBeatAt = Date.now();
+
+      try {
+        dispatch(conn, type, payload);
+      } catch (err) {
+        log.error(`dispatch ${type} failed`, { error: (err as Error).message });
+        sendError(conn, ErrorCode.INTERNAL, "服务内部错误", true);
+      }
+    });
+
+    ws.on("close", () => {
+      connBySocket.delete(ws);
+      const room = roomOf(conn);
+      const device = conn.deviceId;
+      leaveRoom(conn, "disconnect");
+      if (connByDevice.get(device) === conn) connByDevice.delete(device);
+      if (room) log.info(`peer ${device} left ${room.roomCode} (closed)`);
+    });
+
+    ws.on("error", (err) => {
+      log.warn("ws error", { error: err.message });
+    });
+  });
+
+  function dispatch(conn: ClientConn, type: string, payload: unknown): void {
+    switch (type) {
+      case "room.create":
+        handleCreate(conn, payload as CreateRoomReq);
+        return;
+      case "room.join":
+        handleJoin(conn, payload as JoinRoomReq);
+        return;
+      case "room.leave":
+        handleLeave(conn, payload as RoomLeaveReq);
+        return;
+      case "room.approve":
+        handleApprove(conn, payload as RoomApproveReq);
+        return;
+      case "room.reject":
+        handleReject(conn, payload as RoomRejectReq);
+        return;
+      case "room.kick":
+        handleKick(conn, payload as RoomKickReq);
+        return;
+      case "rtc.offer":
+      case "rtc.answer":
+      case "rtc.candidate":
+      case "rtc.restart":
+        handleRtc(conn, type as ClientMessageType, payload as RtcSignal);
+        return;
+      case "ctrl.request":
+      case "ctrl.grant":
+      case "ctrl.revoke":
+        handleCtrl(conn, type as ClientMessageType, payload as CtrlReq);
+        return;
+      case "relay.assign":
+        handleRelayAssign(conn);
+        return;
+      case "stats.report": {
+        conn.lastStats = payload as StatsReport;
+        send(conn, "stats.ack", { ok: true });
+        return;
+      }
+      case "ping":
+        send(conn, "pong", { t: Date.now() });
+        return;
+      default:
+        sendError(conn, ErrorCode.INVALID_MESSAGE, `未知消息类型: ${type}`);
+    }
+  }
+
+  // ---------- 定时任务：心跳超时 + 房间过期 ----------
+
+  const timer = setInterval(() => {
+    const now = Date.now();
+    for (const conn of connBySocket.values()) {
+      if (now - conn.lastBeatAt > HEARTBEAT_TIMEOUT_MS) {
+        log.warn(`heartbeat timeout: ${conn.deviceId}`);
+        leaveRoom(conn, "heartbeat_timeout");
+        connBySocket.delete(conn.ws);
+        if (connByDevice.get(conn.deviceId) === conn) connByDevice.delete(conn.deviceId);
+        conn.ws.close(4008, "heartbeat timeout");
+      }
+    }
+    for (const room of rooms.sweepExpired()) {
+      log.info(`room ${room.roomCode} expired`);
+      for (const member of room.peersList) {
+        send(member, "room.ended", { reason: "expired" });
+        member.roomId = undefined;
+      }
+    }
+  }, 5_000);
+  timer.unref();
+
+  return {
+    http,
+    wss,
+    rooms,
+    listen(port = config.port, host = config.host) {
+      return new Promise((resolve, reject) => {
+        http.once("error", reject);
+        http.listen(port, host, () => {
+          const addr = http.address() as AddressInfo;
+          log.info(`listening on ${host}:${addr.port}`);
+          resolve(addr.port);
+        });
+      });
+    },
+    port() {
+      const addr = http.address();
+      return typeof addr === "object" && addr ? addr.port : 0;
+    },
+    async close() {
+      clearInterval(timer);
+      for (const ws of wss.clients) ws.close(1001, "server shutting down");
+      await new Promise<void>((resolve) => wss.close(() => resolve()));
+      await new Promise<void>((resolve, reject) => http.close((err) => (err ? reject(err) : resolve())));
+    },
+  };
+}

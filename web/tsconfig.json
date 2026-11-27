@@ -1,0 +1,12 @@
+{
+  "extends": "../tsconfig.base.json",
+  "compilerOptions": {
+    "jsx": "react-jsx",
+    "types": ["vite/client"],
+    "baseUrl": ".",
+    "paths": {
+      "@linkcast/protocol": ["../packages/protocol/src/index.ts"]
+    }
+  },
+  "include": ["src", "test", "vite.config.ts"]
+}
