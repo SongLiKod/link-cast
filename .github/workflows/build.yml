@@ -113,16 +113,9 @@ jobs:
           # 与 android/build.gradle.kts 中的 AGP 8.13.2 匹配
           gradle-version: '8.13'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Android SDK packages
-        run: |
-          yes | sdkmanager --licenses > /dev/null || true
-          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
-
       - name: Build APK (debug + release)
         working-directory: android
+        # GitHub ubuntu 镜像自带 Android SDK（ANDROID_HOME），缺失组件由 AGP 自动下载
         # 注意：android/app/build.gradle.kts 的 release 目前沿用 debug 签名，可直接安装测试
         run: gradle assembleDebug assembleRelease --no-daemon
 
