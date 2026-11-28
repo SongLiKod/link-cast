@@ -36,10 +36,21 @@ function defaultDeviceName(): string {
   return `${os} 浏览器`;
 }
 
+/**
+ * 路由快照必须缓存：useSyncExternalStore 每次渲染都会调用 getSnapshot，
+ * 若每次都返回新对象（新引用）会触发无限重渲染。
+ * 这里以原始 hash 为键复用同一个对象，hash 变化时才创建新快照。
+ */
+let cachedHash: string | null = null;
+let cachedRoute: { path: string; params: URLSearchParams } = { path: "/", params: new URLSearchParams() };
+
 export function readRoute(): { path: string; params: URLSearchParams } {
   const hash = location.hash.replace(/^#/, "") || "/";
+  if (hash === cachedHash) return cachedRoute;
   const [path, query = ""] = hash.split("?");
-  return { path: path || "/", params: new URLSearchParams(query) };
+  cachedRoute = { path: path || "/", params: new URLSearchParams(query) };
+  cachedHash = hash;
+  return cachedRoute;
 }
 
 export function navigate(hashPath: string): void {

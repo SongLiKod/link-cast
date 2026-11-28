@@ -57,12 +57,26 @@ function localCapability(role: "sender" | "receiver" | "both", canReceiveInput: 
   });
 }
 
+/** 屏幕采集仅在安全上下文（HTTPS / localhost）可用；HTTP + 局域网 IP 下 mediaDevices 为 undefined */
+function canCaptureScreen(): boolean {
+  return typeof navigator !== "undefined" && !!navigator.mediaDevices?.getDisplayMedia;
+}
+
+function captureBlockedReason(): string {
+  if (!window.isSecureContext) {
+    return "当前页面不是安全上下文（HTTP + 局域网 IP），浏览器已禁用屏幕采集。请改用 https:// 地址打开本页（localhost 访问不受限制）。";
+  }
+  return "当前浏览器不支持屏幕共享 getDisplayMedia，请升级 Chrome / Edge 或改用桌面客户端。";
+}
+
 export function SenderPage() {
   // ---- UI 状态 ----
   const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
   const [room, setRoom] = useState<RoomSummary | null>(null);
   const [pendingPeers, setPendingPeers] = useState<Peer[]>([]);
   const [sharing, setSharing] = useState(false);
+  /** 本次采集是否带系统声音（决定提示与诊断展示） */
+  const [audioOn, setAudioOn] = useState(false);
   const [mode, setMode] = useState<RoomMode>("open");
   const [password, setPassword] = useState("");
   const [qualityId, setQualityId] = useState("hd");
@@ -90,11 +104,16 @@ export function SenderPage() {
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 信令重连后是否需要重新入房（room.state 到达时重建会话） */
   const rejoinPendingRef = useRef(false);
+  /** 出站统计上一次采样（码率需要两次采样的差值） */
+  const outSampleRef = useRef<{ bytes: number; ts: number } | null>(null);
 
   const selfId = getDeviceId();
   const viewers = (room?.peers ?? []).filter((p) => p.deviceId !== selfId);
   const preset = QUALITY_PRESETS.find((p) => p.id === qualityId) ?? QUALITY_PRESETS[2]!;
 
+  useEffect(() => {
+    roomRef.current = room;
+  }, [room]);
   useEffect(() => {
     qualityIdRef.current = qualityId;
   }, [qualityId]);
@@ -354,15 +373,36 @@ export function SenderPage() {
       toast("该档位为进阶能力，基础 1080p 永久免费", "warning");
       return;
     }
+    if (!canCaptureScreen()) {
+      toast(captureBlockedReason(), "danger", 8000);
+      return;
+    }
     setCreating(true);
     try {
-      const stream = await navigator.mediaDevices.getDisplayMedia({
-        video: { frameRate: { ideal: preset.fps, max: preset.fps } },
-        audio: true,
-      });
+      const videoConstraints = { frameRate: { ideal: preset.fps, max: preset.fps } };
+      let stream: MediaStream;
+      try {
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: true });
+      } catch (err) {
+        // 少数浏览器/平台不接受音频约束：退化为仅画面，避免整次共享失败
+        if ((err as Error).name !== "NotSupportedError") throw err;
+        stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: false });
+        toast("当前浏览器不支持采集系统声音，已仅共享画面", "warning", 8000);
+      }
       streamRef.current = stream;
+      const audioTracks = stream.getAudioTracks();
+      setAudioOn(audioTracks.length > 0);
+      if (audioTracks.length === 0) {
+        toast(
+          "未采集到声音：共享弹窗里请勾选「分享系统音频」（整个屏幕）或「分享标签页音频」；窗口共享通常不含声音",
+          "warning",
+          8000,
+        );
+      }
+      for (const at of audioTracks) at.addEventListener("ended", () => setAudioOn(false));
       stream.getVideoTracks()[0]?.addEventListener("ended", () => {
         setSharing(false);
+        setAudioOn(false);
         stopAllViewers();
         toast("已停止共享", "info");
       });
@@ -388,9 +428,15 @@ export function SenderPage() {
   }
 
   function stopShare(): void {
+    // 通知观看端主动收流（否则对端要等 ICE 超时才发现，画面会停留在最后一帧）
+    const sig = signalRef.current;
+    if (sig) {
+      for (const id of linksRef.current.keys()) sig.send("rtc.restart", { to: id, reason: "sender_stopped" });
+    }
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     setSharing(false);
+    setAudioOn(false);
     stopAllViewers();
     setOutStats({ bitrateKbps: 0, fps: 0, codec: "" });
   }
@@ -497,12 +543,16 @@ export function SenderPage() {
     const timer = setInterval(async () => {
       const first = [...linksRef.current.values()][0];
       if (!first) {
+        outSampleRef.current = null;
         setOutStats((prev) => (prev.bitrateKbps === 0 && prev.fps === 0 ? prev : { bitrateKbps: 0, fps: 0, codec: "" }));
         return;
       }
       try {
-        const s = await sampleOutbound(first.session.pc, null);
-        if (s) setOutStats((prev) => ({ ...prev, bitrateKbps: s.bitrateKbps, fps: s.fps }));
+        const s = await sampleOutbound(first.session.pc, outSampleRef.current);
+        if (s) {
+          outSampleRef.current = { bytes: s.bytesSent, ts: s.timestamp };
+          setOutStats((prev) => ({ ...prev, bitrateKbps: s.bitrateKbps, fps: s.fps }));
+        }
       } catch {
         /* 采样失败忽略 */
       }
@@ -516,7 +566,8 @@ export function SenderPage() {
     const turn = iceServersRef.current.length > 1;
     return [
       { label: "信令", status: signalStatus === "open" ? "ok" : "fail", detail: signalStatus === "open" ? "WebSocket 已连接" : `状态：${signalStatus}` },
-      { label: "采集", status: sharing ? "ok" : "warn", detail: sharing ? "屏幕共享中" : "未共享（点击开始投屏授权）" },
+      { label: "采集", status: sharing ? "ok" : canCaptureScreen() ? "warn" : "fail", detail: sharing ? "屏幕共享中" : canCaptureScreen() ? "未共享（点击开始投屏授权）" : "不可用：需 HTTPS 安全上下文" },
+      { label: "声音", status: audioOn ? "ok" : sharing ? "warn" : "idle", detail: audioOn ? "系统声音已采集" : sharing ? "未采集到声音（共享时勾选分享音频）" : "未共享" },
       { label: "连接", status: connected > 0 ? "ok" : viewers.length > 0 ? "warn" : "idle", detail: `观看端 ${viewers.length} · 已连接 ${connected}` },
       { label: "网络", status: turn ? "warn" : "ok", detail: turn ? "经加密中继（跨网计费入口）" : "局域网直连（永久免费）" },
     ];
@@ -551,8 +602,14 @@ export function SenderPage() {
             >
               {creating ? <span className="spinner" /> : null} 开始投屏（选择屏幕/窗口）
             </button>
+            {!canCaptureScreen() && (
+              <div className="tag danger" style={{ whiteSpace: "normal", lineHeight: 1.6 }}>
+                {captureBlockedReason()}
+              </div>
+            )}
             <div className="caption">
-              采集权限由浏览器弹窗确认；局域网直连、1080p、录制与扫码接收全部免费，不设水印与时长墙。
+              采集权限由浏览器弹窗确认；要转发声音，请在共享弹窗中勾选「分享系统音频」（整个屏幕）或「分享标签页音频」。
+              局域网直连、1080p、录制与扫码接收全部免费，不设水印与时长墙。
               {signalStatus !== "open" && <span className="tag warning">信令：{signalStatus}</span>}
             </div>
           </div>
@@ -568,6 +625,9 @@ export function SenderPage() {
         <div className="card-title">
           房间信息
           <span className={`tag ${sharing ? "success" : "warning"}`}>{sharing ? "共享中" : "未共享"}</span>
+          {sharing && (
+            <span className={`tag ${audioOn ? "success" : "warning"}`}>{audioOn ? "🔊 含系统声音" : "🔇 无声音"}</span>
+          )}
           <span className="tag primary">观看端 {viewers.length}</span>
           <span className="spacer" />
           <button className="btn btn-sm" onClick={() => (sharing ? stopShare() : void startShare())}>

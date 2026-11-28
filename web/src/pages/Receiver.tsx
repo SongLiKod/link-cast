@@ -260,6 +260,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           videoRef.current.muted = mutedRef.current;
           videoRef.current.srcObject = stream;
         }
+        // 发送端停止共享/关闭会话时远端轨道会 ended，及时回到等待画面
+        for (const track of stream.getTracks()) {
+          track.addEventListener("ended", () => {
+            setHasVideo(false);
+            setHasAudio(false);
+          });
+        }
         setHasVideo(true);
         setHasAudio(stream.getAudioTracks().length > 0);
         setConnState((prev) => ({ ...prev, state: "connected" }));
@@ -293,6 +300,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     link.sampler = new StatsSampler(session.pc, ({ inbound }) => {
       if (inbound) setSample(inbound);
     });
+    link.sampler.start();
     linkRef.current = link;
     setCtrlRequested(false);
     setCtrlGranted(false);
@@ -511,13 +519,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           观看 {room ? `房间 ${room.roomCode}` : ""}
           <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
           <span className="spacer" />
-          {hasAudio && (
+          {hasAudio ? (
             <span className={`tag ${muted ? "warning" : "success"}`}>
-              {muted ? "有系统声音 · 点静音按钮开启" : "🔊 系统声音播放中"}
+              {muted ? "有系统声音 · 点「开启声音」" : "🔊 系统声音播放中"}
             </span>
-          )}
-          <button className="btn btn-sm" onClick={() => setMuted(!muted)}>
-            {muted ? "🔇 取消静音" : "🔊 静音"}
+          ) : hasVideo ? (
+            <span className="tag warning">发送端未共享声音</span>
+          ) : null}
+          <button
+            className="btn btn-sm"
+            disabled={!hasAudio}
+            title={hasAudio ? "开启/关闭系统声音" : "发送端未共享声音"}
+            onClick={() => setMuted(!muted)}
+          >
+            {!hasAudio ? "🔇 无声音" : muted ? "🔊 开启声音" : "🔇 静音"}
           </button>
           <button className="btn btn-sm" onClick={() => void takeScreenshot()}>
             📷 截图

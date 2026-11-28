@@ -60,7 +60,10 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
 }
 
 /** 发送端：出站码率（用于自适应档位显示） */
-export async function sampleOutbound(pc: RTCPeerConnection, last: { bytes: number; ts: number } | null): Promise<{ bitrateKbps: number; fps: number } | null> {
+export async function sampleOutbound(
+  pc: RTCPeerConnection,
+  last: { bytes: number; ts: number } | null,
+): Promise<{ bitrateKbps: number; fps: number; bytesSent: number; timestamp: number } | null> {
   const report = await pc.getStats();
   let outbound: Record<string, unknown> | undefined;
   report.forEach((s) => {
@@ -71,7 +74,7 @@ export async function sampleOutbound(pc: RTCPeerConnection, last: { bytes: numbe
   const bytes = Number(outbound.bytesSent ?? 0);
   let bitrateKbps = 0;
   if (last && now - last.ts > 0) bitrateKbps = Math.round(((bytes - last.bytes) * 8) / (now - last.ts));
-  return { bitrateKbps, fps: Math.round(Number(outbound.framesPerSecond ?? 0)) };
+  return { bitrateKbps, fps: Math.round(Number(outbound.framesPerSecond ?? 0)), bytesSent: bytes, timestamp: now };
 }
 
 /** 定时采样器 */
@@ -94,7 +97,7 @@ export class StatsSampler {
         const inbound = await sampleInbound(this.pc, this.lastIn);
         if (inbound) this.lastIn = { bytes: inbound.bytesReceived, ts: inbound.timestamp };
         const outbound = await sampleOutbound(this.pc, this.lastOut);
-        if (outbound) this.lastOut = { bytes: 0, ts: Date.now() };
+        if (outbound) this.lastOut = { bytes: outbound.bytesSent, ts: outbound.timestamp };
         this.onSample({ inbound, outbound });
       } catch {
         /* 采样失败忽略 */

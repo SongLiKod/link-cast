@@ -21,6 +21,9 @@ export function defaultSignalUrl(): string {
   const env = import.meta.env?.VITE_SIGNALING_URL as string | undefined;
   if (env) return env;
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  // 开发环境走 Vite 同源代理（见 vite.config.ts 的 /signal），
+  // 否则 HTTPS 页面直连 ws://host:8787 会被浏览器按混合内容拦截。
+  if (import.meta.env?.DEV) return `${proto}://${location.host}/signal`;
   return `${proto}://${location.hostname || "127.0.0.1"}:8787`;
 }
 

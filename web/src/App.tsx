@@ -7,15 +7,15 @@ import { ReceiverPage } from "./pages/Receiver";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
+function subscribeHash(cb: () => void): () => void {
+  window.addEventListener("hashchange", cb);
+  return () => window.removeEventListener("hashchange", cb);
+}
+
+const getRouteSnapshot = (): { path: string; params: URLSearchParams } => readRoute();
+
 function useHashRoute(): { path: string; params: URLSearchParams } {
-  return useSyncExternalStore(
-    (cb) => {
-      window.addEventListener("hashchange", cb);
-      return () => window.removeEventListener("hashchange", cb);
-    },
-    () => readRoute(),
-    () => readRoute(),
-  );
+  return useSyncExternalStore(subscribeHash, getRouteSnapshot, getRouteSnapshot);
 }
 
 type Theme = "light" | "dark";
