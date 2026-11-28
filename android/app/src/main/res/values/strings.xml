@@ -11,7 +11,7 @@
     <string name="status_idle">未投屏</string>
     <string name="privacy_notice">将开始录制/投射本机屏幕，仅在你停止投屏时结束；画面点对点加密，不经服务器存储。</string>
 
-    <string name="receiver_page_label">接收页地址（可选，默认 http://电脑地址:5173）</string>
+    <string name="receiver_page_label">接收页地址（可选，默认 https://电脑地址:5173）</string>
     <string name="system_audio_label">转发系统声音（Android 10+，需麦克风权限）</string>
     <string name="a11y_label">被控注入（无障碍服务）</string>
     <string name="a11y_off">未开启 · 点此开启</string>

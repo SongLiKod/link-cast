@@ -73,8 +73,8 @@ export function App() {
           </button>
           <input
             type="text"
+            className="device-name"
             value={deviceName}
-            style={{ width: 150 }}
             onChange={(e) => setName(e.target.value)}
             onBlur={(e) => setDeviceName(e.target.value)}
             aria-label="设备名称"

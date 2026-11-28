@@ -7,10 +7,12 @@ import android.content.pm.PackageManager
 import android.graphics.Bitmap
 import android.graphics.Color
 import android.media.projection.MediaProjectionManager
+import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
 import android.widget.CheckBox
+import android.widget.EditText
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -21,6 +23,8 @@ import androidx.core.content.ContextCompat
 import com.google.zxing.BarcodeFormat
 import com.google.zxing.EncodeHintType
 import com.google.zxing.MultiFormatWriter
+import com.journeyapps.barcodescanner.ScanContract
+import com.journeyapps.barcodescanner.ScanOptions
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -33,6 +37,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private lateinit var etHost: TextView
     private lateinit var etReceiver: TextView
+    private lateinit var etJoin: EditText
     private lateinit var cbSystemAudio: CheckBox
     private lateinit var btnA11y: Button
     private lateinit var btnCreate: Button
@@ -68,12 +73,24 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             launchProjection()
         }
 
+    /** 内置扫码（zxing CaptureActivity 自动申请相机权限） */
+    private val scanLauncher = registerForActivityResult(ScanContract()) { result ->
+        val contents = result.contents
+        if (!contents.isNullOrBlank()) {
+            etJoin.setText(contents)
+            startViewer(contents)
+        }
+    }
+
+    private data class JoinTarget(val host: String, val code: String?, val token: String?)
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
 
         etHost = findViewById(R.id.etHost)
         etReceiver = findViewById(R.id.etReceiver)
+        etJoin = findViewById(R.id.etJoin)
         cbSystemAudio = findViewById(R.id.cbSystemAudio)
         btnA11y = findViewById(R.id.btnA11y)
         btnCreate = findViewById(R.id.btnCreate)
@@ -92,6 +109,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
+        etJoin.setText(prefs.getString("joinInput", ""))
         cbSystemAudio.isChecked = prefs.getBoolean("systemAudio", true)
         if (!SystemAudioCapture.supported) {
             cbSystemAudio.isChecked = false
@@ -104,6 +122,19 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnA11y.setOnClickListener {
             refreshA11yButton()
             ControlInjector.openSettings(this)
+        }
+        findViewById<Button>(R.id.btnJoin).setOnClickListener { startViewer(etJoin.text.toString()) }
+        findViewById<Button>(R.id.btnScan).setOnClickListener {
+            if (CastEngine.isRunning()) {
+                Toast.makeText(this, "投屏中无法加入观看，请先停止投屏", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            val options = ScanOptions()
+                .setDesiredBarcodeFormats(ScanOptions.QR_CODE)
+                .setPrompt("将接收页二维码放入框内")
+                .setBeepEnabled(false)
+                .setOrientationLocked(false)
+            scanLauncher.launch(options)
         }
 
         findViewById<Button>(R.id.btnCopyCode).setOnClickListener {
@@ -156,7 +187,66 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private fun receiverInput(): String = etReceiver.text.toString().trim()
 
+    // ---------- 加入观看 ----------
+
+    private fun startViewer(raw: String) {
+        if (CastEngine.isRunning()) {
+            Toast.makeText(this, "投屏中无法加入观看，请先停止投屏", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val target = parseJoinTarget(raw)
+        if (target == null) {
+            Toast.makeText(this, "请输入 6 位房间码，或粘贴接收页链接/扫描二维码", Toast.LENGTH_LONG).show()
+            return
+        }
+        prefs.edit().putString("joinInput", raw.trim()).apply()
+        val intent = Intent(this, ViewerActivity::class.java)
+            .putExtra(ViewerActivity.EXTRA_HOST, target.host)
+            .putExtra(ViewerActivity.EXTRA_CODE, target.code)
+            .putExtra(ViewerActivity.EXTRA_TOKEN, target.token)
+            .putExtra(ViewerActivity.EXTRA_DEVICE_NAME, deviceName())
+        startActivity(intent)
+    }
+
+    /**
+     * 支持：
+     *  - 6 位房间码（用「电脑地址」作为信令主机）
+     *  - 接收页链接：https://host:5173/#/join?code=123456
+     *  - 扫码链接：  https://host:5173/#/j/<qrToken>
+     *  - 不带协议的 host:port/#/join?code=...
+     */
+    private fun parseJoinTarget(raw: String): JoinTarget? {
+        val text = raw.trim()
+        if (text.isEmpty()) return null
+        if (Regex("^\\d{6}$").matches(text)) {
+            val host = normalizeHost(hostInput()) ?: return null
+            return JoinTarget(host, text, null)
+        }
+        val withScheme =
+            if (text.startsWith("http://") || text.startsWith("https://")) text else "http://$text"
+        val uri = runCatching { Uri.parse(withScheme) }.getOrNull() ?: return null
+        val host = uri.host ?: return null
+        val code = Regex("[?&]code=(\\d{6})").find(text)?.groupValues?.get(1)
+        val token = Regex("/j/([A-Za-z0-9._-]+)").find(text)?.groupValues?.get(1)
+        return when {
+            code != null -> JoinTarget(host, code, null)
+            token != null -> JoinTarget(host, null, token)
+            else -> null
+        }
+    }
+
+    private fun normalizeHost(raw: String): String? {
+        if (raw.isBlank()) return null
+        val withScheme =
+            if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
+        return runCatching { Uri.parse(withScheme).host }.getOrNull()
+    }
+
     private fun onCreateClicked() {
+        if (ViewerEngine.isRunning()) {
+            Toast.makeText(this, "观看中无法发起投屏，请先退出观看", Toast.LENGTH_SHORT).show()
+            return
+        }
         val host = hostInput()
         if (host.isEmpty()) {
             Toast.makeText(this, "请先填写电脑局域网地址", Toast.LENGTH_SHORT).show()

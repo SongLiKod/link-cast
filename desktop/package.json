@@ -1,0 +1,56 @@
+{
+  "name": "desktop",
+  "version": "0.2.0",
+  "private": true,
+  "description": "LinkCast Windows 桌面端（Electron：内置信令服务 + Web 发送/接收页）",
+  "author": "LinkCast",
+  "main": "main.cjs",
+  "scripts": {
+    "build": "node bundle.mjs && electron-builder --win --x64",
+    "start": "electron ."
+  },
+  "devDependencies": {
+    "electron": "45.5.0",
+    "electron-builder": "^26.18.0",
+    "esbuild": "^0.28.2"
+  },
+  "build": {
+    "appId": "app.linkcast.desktop",
+    "productName": "LinkCast",
+    "directories": {
+      "output": "../release"
+    },
+    "files": [
+      "main.cjs",
+      "preload.cjs",
+      "signal.cjs",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../web/dist",
+        "to": "web-dist"
+      }
+    ],
+    "win": {
+      "target": [
+        {
+          "target": "nsis",
+          "arch": ["x64"]
+        },
+        {
+          "target": "portable",
+          "arch": ["x64"]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "artifactName": "LinkCast-Setup-${version}.${ext}"
+    },
+    "portable": {
+      "artifactName": "LinkCast-${version}-portable.${ext}"
+    }
+  }
+}

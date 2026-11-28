@@ -50,4 +50,6 @@ dependencies {
     implementation("com.squareup.okhttp3:okhttp:4.12.0")
     // 二维码
     implementation("com.google.zxing:core:3.5.3")
+    // 扫码加入房间（内置相机 Activity，自动处理 CAMERA 权限）
+    implementation("com.journeyapps:zxing-android-embedded:4.3.0")
 }

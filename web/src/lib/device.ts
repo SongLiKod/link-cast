@@ -1,5 +1,12 @@
 /** 设备标识与名称：本地生成并持久化（§6.2 Peer 身份） */
 
+declare global {
+  interface Window {
+    /** Windows 桌面端 preload 注入的接收页局域网基址 */
+    __LINKCAST_RECEIVER_BASE__?: string;
+  }
+}
+
 const ID_KEY = "linkcast.deviceId";
 const NAME_KEY = "linkcast.deviceName";
 
@@ -57,11 +64,23 @@ export function navigate(hashPath: string): void {
   location.hash = hashPath;
 }
 
+/**
+ * 接收页基址：
+ * - Web：当前页面 origin + pathname
+ * - Windows 桌面端：preload 注入局域网地址（http://<LAN-IP>:<port>），
+ *   这样发送端展示的二维码/链接手机可直接打开，而桌面窗口本身仍跑在 localhost 安全上下文里。
+ */
+function receiverBaseUrl(): string {
+  const injected = typeof window !== "undefined" ? window.__LINKCAST_RECEIVER_BASE__ : undefined;
+  if (injected) return injected.replace(/\/+$/, "");
+  return `${location.origin}${location.pathname}`.replace(/\/+$/, "");
+}
+
 /** 接收页链接（二维码载荷，§6.8） */
 export function joinUrlFor(qrToken: string): string {
-  return `${location.origin}${location.pathname}#/j/${qrToken}`;
+  return `${receiverBaseUrl()}/#/j/${qrToken}`;
 }
 
 export function joinUrlForCode(code: string): string {
-  return `${location.origin}${location.pathname}#/join?code=${code}`;
+  return `${receiverBaseUrl()}/#/join?code=${code}`;
 }

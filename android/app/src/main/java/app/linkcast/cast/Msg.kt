@@ -67,6 +67,52 @@ object Msg {
             .put("recorder", JSONObject().put("formats", JSONArray(listOf("mp4"))).put("screenshot", false))
             .put("privacy", JSONObject().put("appBlacklist", false).put("notificationFilter", false))
     }
+
+    /** Android 观看端（加入房间）设备声明：role=receiver，不采集、不注入 */
+    fun viewerDevice(ctx: Context, deviceName: String): JSONObject = JSONObject()
+        .put("deviceId", DeviceId.get(ctx))
+        .put("deviceName", deviceName)
+        .put("platform", "android")
+        .put("role", "receiver")
+        .put("caps", viewerCapability(deviceName))
+        .put("conn", "none")
+        .put("trust", "pending")
+        .put("joinedAt", System.currentTimeMillis())
+
+    fun viewerCapability(deviceName: String): JSONObject {
+        val codec = JSONObject().put("codec", "H264").put("profile", "high").put("hw", true)
+        return JSONObject()
+            .put("platform", "android")
+            .put("role", "receiver")
+            .put("deviceName", deviceName)
+            .put("version", "0.2.0")
+            .put("build", 3)
+            .put(
+                "capture",
+                JSONObject()
+                    .put("screen", false)
+                    .put("window", false)
+                    .put("tab", false)
+                    .put("audioSystem", false)
+                    .put("audioMic", false)
+                    .put("maxFps", JSONArray(listOf(30, 60)))
+                    .put("maxRes", JSONObject().put("w", 1920).put("h", 1080)),
+            )
+            .put("codecs", JSONArray().put(codec))
+            .put("decoders", JSONArray().put(codec))
+            .put(
+                "control",
+                JSONObject()
+                    .put("canReceiveInput", false)
+                    .put("canSendInput", false)
+                    .put("clipboard", false)
+                    .put("fileDrag", false)
+                    .put("gamepad", false),
+            )
+            .put("display", JSONObject().put("ratio", "fit").put("rotate", true))
+            .put("recorder", JSONObject().put("formats", JSONArray()).put("screenshot", false))
+            .put("privacy", JSONObject().put("appBlacklist", false).put("notificationFilter", false))
+    }
 }
 
 /** 设备标识持久化（§6.2） */

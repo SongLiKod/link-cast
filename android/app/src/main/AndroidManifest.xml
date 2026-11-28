@@ -10,6 +10,13 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <!-- 系统声音转发：AudioPlaybackCapture 要求 RECORD_AUDIO（运行时授权） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
+    <!-- WebRTC 远端声音播放需要调整音频模式 -->
+    <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 扫码加入房间（zxing 内置相机界面会运行时申请） -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature
+        android:name="android.hardware.camera"
+        android:required="false" />
     <!-- Android 9 及以下把文件写入「下载」目录需要存储权限；10+ 走 MediaStore 不需要 -->
     <uses-permission
         android:name="android.permission.WRITE_EXTERNAL_STORAGE"
@@ -34,6 +41,13 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+
+        <!-- 观看端：房间码 / 链接 / 扫码加入 -->
+        <activity
+            android:name=".ViewerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:theme="@style/Theme.LinkCast" />
 
         <service
             android:name=".ScreenShareService"

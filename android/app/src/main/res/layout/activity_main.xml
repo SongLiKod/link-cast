@@ -130,6 +130,70 @@
                     android:textSize="11sp" />
             </LinearLayout>
 
+            <!-- 加入观看卡：房间码 / 接收页链接 / 扫码 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@color/lc_card"
+                android:padding="12dp"
+                android:orientation="vertical"
+                android:elevation="1dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="加入观看（接收另一台设备的投屏）"
+                    android:textColor="@color/lc_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <EditText
+                    android:id="@+id/etJoin"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:hint="输入 6 位房间码，或粘贴接收页链接"
+                    android:inputType="textUri"
+                    android:importantForAutofill="no"
+                    android:textSize="14sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnScan"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="扫描二维码"
+                        android:textAllCaps="false" />
+
+                    <Button
+                        android:id="@+id/btnJoin"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:layout_marginStart="8dp"
+                        android:text="加入观看"
+                        android:textAllCaps="false"
+                        android:textColor="@color/lc_white"
+                        android:backgroundTint="@color/lc_primary" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvJoinHint"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="房间码加入使用上方「电脑地址」作为信令地址；链接/扫码会自动解析房间与主机。"
+                    android:textColor="@color/lc_info"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
             <!-- 状态卡 -->
             <LinearLayout
                 android:id="@+id/statusCard"

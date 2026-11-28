@@ -15,11 +15,13 @@ body {
 .app-shell {
   max-width: 1200px;
   margin: 0 auto;
-  padding: 16px;
+  padding: max(16px, env(safe-area-inset-top)) max(16px, env(safe-area-inset-right))
+    max(16px, env(safe-area-inset-bottom)) max(16px, env(safe-area-inset-left));
 }
 .app-header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 12px;
   padding: 8px 0 16px;
 }
@@ -42,6 +44,10 @@ body {
   display: flex;
   gap: 8px;
   align-items: center;
+  flex-wrap: wrap;
+}
+.device-name {
+  width: 150px;
 }
 
 .card {
@@ -61,6 +67,7 @@ body {
   margin: 0 0 12px;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 8px;
 }
 .row {
@@ -71,7 +78,7 @@ body {
 }
 .grid-2 {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(320px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
   gap: 16px;
 }
 
@@ -219,15 +226,16 @@ label.field {
 /* 房间码：大号数字展示 */
 .room-code {
   font-family: var(--font-num);
-  font-size: 34px;
+  font-size: clamp(24px, 8vw, 34px);
   font-weight: 700;
-  letter-spacing: 6px;
+  letter-spacing: clamp(2px, 1.6vw, 6px);
   color: var(--color-primary);
   background: var(--bg-page);
   border: 1px dashed var(--color-primary);
   border-radius: var(--radius-md);
   padding: 8px 16px;
   display: inline-block;
+  max-width: 100%;
 }
 
 /* 投屏画布：固定纯黑，禁止叠加装饰（§13.2） */
@@ -400,6 +408,36 @@ table.kv td.v {
   max-width: 520px;
   margin: 48px auto;
 }
+.home-page {
+  max-width: 980px;
+}
+.home-layout {
+  display: grid;
+  grid-template-columns: 1fr;
+  gap: 16px;
+  align-items: start;
+}
+.home-layout .card + .card {
+  margin-top: 0;
+}
+.join-code-input {
+  flex: 1;
+  min-width: 0;
+  text-align: center;
+  letter-spacing: 4px;
+  font-size: 18px;
+}
+@media (min-width: 900px) {
+  .home-layout {
+    grid-template-columns: 1.15fr 0.85fr;
+  }
+}
+@media (max-width: 420px) {
+  .join-code-input {
+    letter-spacing: 2px;
+    font-size: 16px;
+  }
+}
 .stack {
   display: flex;
   flex-direction: column;
@@ -416,4 +454,218 @@ hr.sep {
 .scroll-y {
   max-height: 260px;
   overflow-y: auto;
+}
+
+/* ===== 观看全屏（Receiver） ===== */
+.viewer-stage {
+  position: relative;
+  border-radius: var(--radius-md);
+  overflow: hidden;
+  background: var(--bg-canvas);
+  touch-action: manipulation;
+}
+.viewer-stage:fullscreen {
+  width: 100vw;
+  height: 100vh;
+  height: 100dvh;
+  border-radius: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--bg-canvas);
+}
+.viewer-stage:fullscreen .cast-canvas {
+  width: 100%;
+  height: 100%;
+  min-height: 0;
+  aspect-ratio: auto;
+  border-radius: 0;
+}
+.viewer-stage:fullscreen .cast-canvas video {
+  width: 100%;
+  height: 100%;
+  max-height: none;
+}
+.stage-actions {
+  position: absolute;
+  top: max(8px, env(safe-area-inset-top));
+  right: max(8px, env(safe-area-inset-right));
+  display: flex;
+  gap: 6px;
+  z-index: 3;
+}
+.viewer-stage:fullscreen .cast-overlay {
+  left: max(12px, env(safe-area-inset-left));
+  bottom: max(12px, env(safe-area-inset-bottom));
+  right: auto;
+  max-width: calc(100% - 24px);
+}
+.stage-btn {
+  appearance: none;
+  width: 36px;
+  height: 36px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.28);
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.55);
+  color: #fff;
+  font-size: 15px;
+  line-height: 1;
+  font-family: inherit;
+  cursor: pointer;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  backdrop-filter: blur(4px);
+  transition: background 0.12s ease;
+}
+.stage-btn:hover {
+  background: rgba(0, 0, 0, 0.78);
+}
+.stage-btn:disabled {
+  opacity: 0.4;
+  cursor: not-allowed;
+}
+.stage-btn:focus-visible {
+  outline: 2px solid #fff;
+  outline-offset: 1px;
+}
+.viewer-actions,
+.room-actions {
+  margin-bottom: 10px;
+}
+.room-info {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  gap: 20px;
+}
+.room-info-body {
+  flex: 1;
+  min-width: 220px;
+}
+
+/* ===== 响应式：手机/平板 ===== */
+@media (max-width: 720px) {
+  .app-shell {
+    padding: 12px max(12px, env(safe-area-inset-right)) max(12px, env(safe-area-inset-bottom))
+      max(12px, env(safe-area-inset-left));
+  }
+  .app-header {
+    gap: 8px;
+    padding: 4px 0 10px;
+  }
+  .app-logo {
+    font-size: 18px;
+  }
+  .app-sub {
+    flex-basis: 100%;
+    margin-left: 0;
+    justify-content: space-between;
+  }
+  .device-name {
+    flex: 1;
+    width: auto;
+    min-width: 96px;
+  }
+  .card {
+    padding: 12px;
+  }
+  .page-center {
+    margin: 8px auto;
+    max-width: none;
+  }
+  .grid-2 {
+    grid-template-columns: 1fr;
+    gap: 12px;
+  }
+  .qr-box img {
+    width: 128px;
+    height: 128px;
+  }
+  .room-info {
+    gap: 12px;
+  }
+  .room-info .qr-box {
+    margin: 0 auto;
+  }
+  .room-info-body {
+    flex-basis: 100%;
+    min-width: 0;
+  }
+  .cast-canvas {
+    min-height: 0;
+    aspect-ratio: 16 / 9;
+  }
+  .cast-canvas video {
+    max-height: 56vh;
+  }
+  .cast-overlay {
+    left: 6px;
+    bottom: 6px;
+    right: 6px;
+    flex-wrap: wrap;
+    row-gap: 2px;
+    max-width: calc(100% - 12px);
+    font-size: 11px;
+  }
+  .toast-wrap {
+    left: 12px;
+    right: 12px;
+    bottom: max(12px, env(safe-area-inset-bottom));
+  }
+  .toast {
+    max-width: none;
+  }
+  .peer-item {
+    flex-wrap: wrap;
+    row-gap: 4px;
+  }
+  .peer-item .actions {
+    margin-left: 0;
+    width: 100%;
+    justify-content: flex-end;
+  }
+  table.kv {
+    table-layout: fixed;
+  }
+  table.kv td.v {
+    overflow-wrap: anywhere;
+  }
+  .scroll-y {
+    max-height: none;
+  }
+}
+
+@media (max-width: 420px) {
+  .app-logo {
+    font-size: 16px;
+  }
+  .app-header nav .btn {
+    padding: 6px 10px;
+  }
+  .card-title {
+    font-size: 15px;
+  }
+  .room-code {
+    padding: 6px 10px;
+  }
+  .viewer-actions .spacer,
+  .room-actions .spacer {
+    display: none;
+  }
+}
+
+/* 触摸设备：保证可点区域 */
+@media (hover: none) and (pointer: coarse) {
+  .btn {
+    min-height: 40px;
+  }
+  .btn-sm {
+    min-height: 34px;
+  }
+  .stage-btn {
+    width: 42px;
+    height: 42px;
+  }
 }

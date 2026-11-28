@@ -51,11 +51,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [ctrlGranted, setCtrlGranted] = useState(false);
   const [ctrlActive, setCtrlActive] = useState(false);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [isFs, setIsFs] = useState(false);
 
   // ---- 引用 ----
   const signalRef = useRef<SignalingClient | null>(null);
   const linkRef = useRef<Link | null>(null);
   const videoRef = useRef<HTMLVideoElement | null>(null);
+  const stageRef = useRef<HTMLDivElement | null>(null);
   const canvasElRef = useRef<HTMLDivElement | null>(null);
   const detachCaptureRef = useRef<(() => void) | null>(null);
   const iceServersRef = useRef<RTCIceServer[]>(defaultIceServers());
@@ -390,6 +392,36 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (!hasVideo) setHasAudio(false);
   }, [hasVideo]);
 
+  // ---- 全屏观看 ----
+  useEffect(() => {
+    const sync = () => setIsFs(document.fullscreenElement === stageRef.current);
+    document.addEventListener("fullscreenchange", sync);
+    return () => {
+      document.removeEventListener("fullscreenchange", sync);
+      // 离开观看页时不要停留在全屏
+      if (document.fullscreenElement === stageRef.current) void document.exitFullscreen().catch(() => undefined);
+    };
+  }, []);
+
+  async function toggleFullscreen(): Promise<void> {
+    const stage = stageRef.current;
+    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    try {
+      if (document.fullscreenElement === stage) {
+        await document.exitFullscreen();
+        return;
+      }
+      if (stage?.requestFullscreen) {
+        await stage.requestFullscreen({ navigationUI: "hide" });
+        return;
+      }
+      // iOS Safari 不支持元素全屏，退化为系统视频全屏
+      video?.webkitEnterFullscreen?.();
+    } catch {
+      toast("当前浏览器不支持全屏", "warning");
+    }
+  }
+
   // ---- 录制 / 截图 / 文件 ----
 
   async function toggleRecord(): Promise<void> {
@@ -445,6 +477,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }
 
   function hangup(): void {
+    if (document.fullscreenElement === stageRef.current) void document.exitFullscreen().catch(() => undefined);
     if (recRef.current.recording) void recRef.current.stop();
     signalRef.current?.send("room.leave", { reason: "hangup" });
     teardownLink();
@@ -518,7 +551,6 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         <div className="card-title">
           观看 {room ? `房间 ${room.roomCode}` : ""}
           <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
-          <span className="spacer" />
           {hasAudio ? (
             <span className={`tag ${muted ? "warning" : "success"}`}>
               {muted ? "有系统声音 · 点「开启声音」" : "🔊 系统声音播放中"}
@@ -526,6 +558,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           ) : hasVideo ? (
             <span className="tag warning">发送端未共享声音</span>
           ) : null}
+        </div>
+
+        <div className="row viewer-actions">
           <button
             className="btn btn-sm"
             disabled={!hasAudio}
@@ -540,31 +575,77 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 录制"}
           </button>
+          <button className={`btn btn-sm ${isFs ? "btn-primary" : ""}`} onClick={() => void toggleFullscreen()}>
+            {isFs ? "✕ 退出全屏" : "⛶ 全屏"}
+          </button>
+          <span className="spacer" />
           <button className="btn btn-sm btn-danger" onClick={hangup}>
             挂断
           </button>
         </div>
 
-        <CastCanvas
-          ref={videoRef}
-          fit={fit}
-          hasVideo={hasVideo}
-          capture={ctrlGranted}
-          onCaptureRef={(el) => {
-            canvasElRef.current = el;
+        <div
+          className="viewer-stage"
+          ref={stageRef}
+          onDoubleClick={() => {
+            if (!ctrlGranted) void toggleFullscreen();
           }}
-          placeholder={joining ? "正在加入房间…" : "等待发送端画面（保持此页面打开）"}
-          overlay={
-            <StatsBar
-              latencyMs={latencyMs}
-              bitrateKbps={sample?.bitrateKbps ?? 0}
-              fps={sample?.fps ?? 0}
-              codec={sample?.codec ?? ""}
-              conn={connState.conn}
-              state={connState.state}
-            />
-          }
-        />
+        >
+          <CastCanvas
+            ref={videoRef}
+            fit={fit}
+            hasVideo={hasVideo}
+            capture={ctrlGranted}
+            onCaptureRef={(el) => {
+              canvasElRef.current = el;
+            }}
+            placeholder={joining ? "正在加入房间…" : "等待发送端画面（保持此页面打开）"}
+            overlay={
+              <StatsBar
+                latencyMs={latencyMs}
+                bitrateKbps={sample?.bitrateKbps ?? 0}
+                fps={sample?.fps ?? 0}
+                codec={sample?.codec ?? ""}
+                conn={connState.conn}
+                state={connState.state}
+              />
+            }
+          />
+          <div className="stage-actions" onDoubleClick={(e) => e.stopPropagation()}>
+            {isFs && (
+              <>
+                <button
+                  className="stage-btn"
+                  disabled={!hasAudio}
+                  title={hasAudio ? (muted ? "开启声音" : "静音") : "发送端未共享声音"}
+                  aria-label={hasAudio ? (muted ? "开启声音" : "静音") : "无声音"}
+                  onClick={() => setMuted(!muted)}
+                >
+                  {hasAudio ? (muted ? "🔇" : "🔊") : "🔇"}
+                </button>
+                <button className="stage-btn" title="截图" aria-label="截图" onClick={() => void takeScreenshot()}>
+                  📷
+                </button>
+                <button
+                  className="stage-btn"
+                  title={rec.recording ? "停止录制" : "开始录制"}
+                  aria-label={rec.recording ? "停止录制" : "开始录制"}
+                  onClick={() => void toggleRecord()}
+                >
+                  {rec.recording ? "■" : "●"}
+                </button>
+              </>
+            )}
+            <button
+              className="stage-btn"
+              title={isFs ? "退出全屏" : "全屏观看"}
+              aria-label={isFs ? "退出全屏" : "全屏观看"}
+              onClick={() => void toggleFullscreen()}
+            >
+              {isFs ? "✕" : "⛶"}
+            </button>
+          </div>
+        </div>
 
         <div className="row" style={{ marginTop: 10 }}>
           <span className="caption">画面适配</span>

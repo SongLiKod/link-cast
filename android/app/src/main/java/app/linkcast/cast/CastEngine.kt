@@ -60,7 +60,6 @@ object CastEngine {
 
     private val main = Handler(Looper.getMainLooper())
     private var factory: PeerConnectionFactory? = null
-    private var factoryInitialized = false
     private var eglBase: EglBase? = null
     private var textureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
@@ -294,14 +293,7 @@ object CastEngine {
     }
 
     private fun initFactory(ctx: Context) {
-        if (!factoryInitialized) {
-            PeerConnectionFactory.initialize(
-                PeerConnectionFactory.InitializationOptions.builder(ctx.applicationContext)
-                    .setEnableInternalTracer(false)
-                    .createInitializationOptions(),
-            )
-            factoryInitialized = true
-        }
+        WebRtcCore.ensure(ctx)
         eglBase = EglBase.create()
         val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, true)
         val decoder = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
@@ -355,9 +347,9 @@ object CastEngine {
 
     private fun deviceMsg(ctx: Context) = Msg.device(ctx, deviceName, wantSystemAudio)
 
-    /** 接收页链接：允许自定义基址，留空时回落到 http://<电脑地址>:5173 */
+    /** 接收页链接：允许自定义基址，留空时回落到 https://<电脑地址>:5173（Web 端已启用 HTTPS） */
     private fun receiverLink(code: String): String {
-        val base = receiverBase.trimEnd('/', '#').ifBlank { "http://$hostIp:5173" }
+        val base = receiverBase.trimEnd('/', '#').ifBlank { "https://$hostIp:5173" }
         return "$base/#/join?code=$code"
     }
 

@@ -629,13 +629,15 @@ export function SenderPage() {
             <span className={`tag ${audioOn ? "success" : "warning"}`}>{audioOn ? "🔊 含系统声音" : "🔇 无声音"}</span>
           )}
           <span className="tag primary">观看端 {viewers.length}</span>
-          <span className="spacer" />
+        </div>
+        <div className="row room-actions">
           <button className="btn btn-sm" onClick={() => (sharing ? stopShare() : void startShare())}>
             {sharing ? "停止共享" : "重新共享"}
           </button>
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 开始录制"}
           </button>
+          <span className="spacer" />
           <button className="btn btn-sm btn-danger" onClick={hangup}>
             结束投屏
           </button>

@@ -36,7 +36,7 @@ npm run dev:web      # Web 端   → https://127.0.0.1:5173（自签名证书）
 
 1. 标签页 A 打开 `https://localhost:5173/#/send`，点「开始投屏」选择屏幕/窗口 → 得到 6 位房间码与二维码。
 2. 标签页 B 打开 `https://localhost:5173/#/join?code=房间码`（或扫二维码）→ 画面即上屏。
-3. B 侧可：调整等比/铺满、看延迟码率帧率、录制、截图、请求控制、发送文件；A 侧可：授权/拒绝控制、踢除设备、录制本地、切画质档位。
+3. B 侧可：全屏观看（按钮或双击画面，Esc 退出）、调整等比/铺满、看延迟码率帧率、录制、截图、请求控制、发送文件；A 侧可：授权/拒绝控制、踢除设备、录制本地、切画质档位。
 
 > **声音**：浏览器共享弹窗里要勾选「分享系统音频」（共享整个屏幕）或「分享标签页音频」（共享标签页），窗口共享通常没有声音；发送端会显示「🔊 含系统声音 / 🔇 无声音」。
 > 观看端默认静音以绕过自动播放限制，画面右上出现「有系统声音 · 点「开启声音」」时点一下即可出声；若显示「发送端未共享声音」，需发送端重新共享并勾选音频。
@@ -44,13 +44,23 @@ npm run dev:web      # Web 端   → https://127.0.0.1:5173（自签名证书）
 常用命令：
 
 ```bash
-npm run typecheck    # 全工作区 TypeScript 检查
-npm test             # 协议/信令/传输 共 36 个测试
-npm run build        # Web 生产构建（dist/）
-npm run dev:server    # 信令服务（tsx watch 热重载）
+npm run typecheck     # 全工作区 TypeScript 检查
+npm test              # 协议/信令/传输 共 36 个测试
+npm run build         # Web 生产构建（dist/）
+npm run desktop:build # Windows 安装包 + 便携版 → release/*.exe
+npm run desktop:start # 本机启动 Electron 桌面端（先构建 Web）
+npm run dev:server     # 信令服务（tsx watch 热重载）
 ```
 
-### Android 发送端（`android/`）
+### Windows 桌面端（`desktop/`）
+
+- Electron 窗口加载打包进应用的 Web UI（`http://localhost:<随机端口>`，属于安全上下文，屏幕采集可用）。
+- 内置信令服务，固定监听 `:8787`；启动失败（端口被占用）会弹窗提示。
+- 屏幕共享自动选择主屏，并带回环系统声音（Windows）。
+- 二维码/接收链接自动替换为 `http://<局域网IP>:<Web端口>`，手机浏览器可直接打开观看（观看端不需要 HTTPS）。
+- 若手机打不开接收链接，请在 Windows 防火墙中允许 LinkCast 的专用/专用网络入站。
+
+### Android（`android/`）
 
 ```bash
 # 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
@@ -58,7 +68,27 @@ gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/ap
 gradle -p android assembleRelease   # 发布包（v0.2.0 沿用 debug 签名，可直接安装）
 ```
 
-联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.2.0.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
+同时具备发送端与观看端两种模式：
+
+- **发送**：填电脑局域网 IP → 「开始投屏」授权屏幕采集 → 展示房间码/二维码。
+- **观看**：首页「加入观看」支持三种方式：
+  - 输入 6 位房间码（用上方「电脑地址」作为信令主机）
+  - 粘贴接收页链接（`https://<电脑地址>:5173/#/join?code=xxxxxx`）
+  - 点「扫描二维码」扫发送端的接收页二维码（`#/j/<qrToken>`）
+  加入后全屏播放画面与远端声音，支持静音、密码房补密码、审批房等待批准；同一台手机不能同时发送和观看。
+
+联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.2.0.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
+
+### 发布（GitHub Actions）
+
+`.github/workflows/build.yml` 会在 push/PR 时构建并测试 Web 与 Android APK；推送 `v*` tag 或手动运行 `Build & Release` 时自动创建 Release：
+
+- `LinkCast-<version>.apk`（release）、`LinkCast-<version>-debug.apk`
+- `LinkCast-Setup-<version>.exe`（Windows 安装包）、`LinkCast-<version>-portable.exe`
+- `LinkCast-web-<version>.zip`（`web/dist` 静态产物）
+- `SHA256SUMS.txt`
+
+手动触发时可填 `version`（如 `v0.3.0`），留空则只构建并上传 artifact、不创建 Release；带 `-` 的版本（如 `v0.3.0-beta.1`）自动标记为 pre-release。Android release 目前沿用 debug 签名（可直接安装测试），配置正式签名后可直接替换。
 
 服务端环境变量（`signaling-server`）：
 

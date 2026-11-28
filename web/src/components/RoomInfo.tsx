@@ -39,9 +39,9 @@ export function RoomInfo({ roomCode, joinUrl, expiresAt, mode }: Props) {
   const modeLabel = mode === "approval" ? "需审批加入" : mode === "password" ? "需密码加入" : "凭码即可加入";
 
   return (
-    <div className="row" style={{ alignItems: "flex-start", gap: 20 }}>
+    <div className="room-info">
       <div className="qr-box">{qr && <img src={qr} alt="房间二维码" />}</div>
-      <div className="stack" style={{ flex: 1, minWidth: 220 }}>
+      <div className="stack room-info-body">
         <div>
           <div className="caption">6 位房间码（{modeLabel}）</div>
           <div className="room-code" data-testid="room-code">

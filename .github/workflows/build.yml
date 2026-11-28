@@ -1,0 +1,207 @@
+name: Build & Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: '发布 tag（如 v0.3.0）。留空则仅构建并上传 artifact，不创建 Release。'
+        required: false
+        default: ''
+        type: string
+      prerelease:
+        description: '标记为预发布（pre-release）'
+        required: false
+        type: boolean
+        default: false
+  push:
+    branches: [main, master]
+    tags: ['v*']
+  pull_request:
+    branches: [main, master]
+
+concurrency:
+  group: build-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  web:
+    name: Web 与全量检查
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+        env:
+          # Web 作业不需要 Electron 二进制（Windows 作业单独构建桌面端）
+          ELECTRON_SKIP_BINARY_DOWNLOAD: '1'
+
+      - name: TypeScript 类型检查
+        run: npm run typecheck
+
+      - name: 单元与集成测试
+        run: npm test
+
+      - name: Web 生产构建
+        run: npm run build
+
+      - name: 打包 Web 产物
+        run: |
+          cd web/dist
+          zip -qr "$GITHUB_WORKSPACE/LinkCast-web.zip" .
+          unzip -l "$GITHUB_WORKSPACE/LinkCast-web.zip" | tail -n 5
+
+      - name: Upload Web artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkcast-web
+          path: LinkCast-web.zip
+          if-no-files-found: error
+
+  windows:
+    name: Windows 桌面端（Electron）
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+          cache: npm
+
+      - name: Install dependencies
+        run: npm ci --no-audit --no-fund
+
+      - name: Build Web + Windows installer
+        run: npm run desktop:build
+
+      - name: Upload Windows artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkcast-windows
+          path: release/*.exe
+          if-no-files-found: error
+
+  android:
+    name: Android APK
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Java
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Setup Gradle
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          # 与 android/build.gradle.kts 中的 AGP 8.13.2 匹配
+          gradle-version: '8.13'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Android SDK packages
+        run: |
+          yes | sdkmanager --licenses > /dev/null || true
+          sdkmanager "platform-tools" "platforms;android-35" "build-tools;35.0.0"
+
+      - name: Build APK (debug + release)
+        working-directory: android
+        # 注意：android/app/build.gradle.kts 的 release 目前沿用 debug 签名，可直接安装测试
+        run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Upload APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: linkcast-android
+          path: |
+            android/app/build/outputs/apk/debug/*.apk
+            android/app/build/outputs/apk/release/*.apk
+          if-no-files-found: error
+
+  release:
+    name: 发布 Release
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+    needs: [web, windows, android]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    steps:
+      - name: Download artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: dist-artifacts
+          merge-multiple: true
+
+      - name: Resolve version
+        id: version
+        run: |
+          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
+            TAG="${{ inputs.version }}"
+            PRE="${{ inputs.prerelease }}"
+          else
+            TAG="${GITHUB_REF#refs/tags/}"
+            PRE="false"
+          fi
+          # 带后缀的版本（如 v0.3.0-beta.1）自动标记 pre-release
+          if [[ "$TAG" == *-* ]]; then
+            PRE="true"
+          fi
+          echo "tag=$TAG" >> "$GITHUB_OUTPUT"
+          echo "number=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+
+      - name: Prepare release files
+        run: |
+          VERSION="${{ steps.version.outputs.number }}"
+          mkdir -p upload
+          echo "Downloaded artifacts:"
+          find dist-artifacts -type f -print
+
+          cp dist-artifacts/LinkCast-web.zip "upload/LinkCast-web-${VERSION}.zip"
+          if [[ -f dist-artifacts/app-release.apk ]]; then
+            cp dist-artifacts/app-release.apk "upload/LinkCast-${VERSION}.apk"
+          fi
+          if [[ -f dist-artifacts/app-debug.apk ]]; then
+            cp dist-artifacts/app-debug.apk "upload/LinkCast-${VERSION}-debug.apk"
+          fi
+
+          for f in dist-artifacts/*.exe; do
+            [ -e "$f" ] || continue
+            base=$(basename "$f")
+            case "$base" in
+              *Setup*) cp "$f" "upload/LinkCast-Setup-${VERSION}.exe" ;;
+              *portable*) cp "$f" "upload/LinkCast-${VERSION}-portable.exe" ;;
+              *) cp "$f" "upload/$base" ;;
+            esac
+          done
+
+          (cd upload && sha256sum *.zip *.apk *.exe > SHA256SUMS.txt)
+          ls -lh upload/
+
+      - name: Create GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ steps.version.outputs.tag }}
+          name: LinkCast ${{ steps.version.outputs.tag }}
+          files: upload/*
+          draft: false
+          prerelease: ${{ steps.version.outputs.prerelease }}
+          generate_release_notes: true
