@@ -96,6 +96,7 @@ export function createAppServer(config: ServerConfig): AppServer {
   }
 
   function sendError(conn: ClientConn, code: number, message: string, retryable = false): void {
+    log.warn(`error ${code} -> ${conn.deviceId}: ${message}`);
     send(conn, "error", { code, message, retryable });
   }
 

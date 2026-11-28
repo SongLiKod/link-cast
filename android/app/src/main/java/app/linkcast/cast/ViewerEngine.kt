@@ -78,6 +78,12 @@ object ViewerEngine {
         }
     }
 
+    private val joinTimeout = Runnable {
+        if (!running || remoteId != null || pendingApproval) return@Runnable
+        log("加入房间超时（10s 未收到 room.state）")
+        state("join_timeout", "加入超时：请确认房间号/链接有效，电脑 8787 端口可访问")
+    }
+
     fun isRunning(): Boolean = running
 
     @Synchronized
@@ -129,6 +135,7 @@ object ViewerEngine {
         signaling = SignalingClient(url, { type, payload -> handleSignal(type, payload) }, { status -> onSignalStatus(status) })
         signaling?.connect()
         main.removeCallbacks(statsRunnable)
+        main.removeCallbacks(joinTimeout)
         main.postDelayed(statsRunnable, 1000)
         state("joining", "正在连接信令…")
     }
@@ -138,6 +145,7 @@ object ViewerEngine {
         if (!running) return
         running = false
         main.removeCallbacks(statsRunnable)
+        main.removeCallbacks(joinTimeout)
         teardownPc()
         runCatching { signaling?.close() }
         signaling = null
@@ -176,6 +184,7 @@ object ViewerEngine {
 
     private fun onSignalStatus(status: String) {
         if (!running) return
+        log("信令状态: $status")
         main.post { listener?.onSignaling(status) }
         when (status) {
             "open" -> join()
@@ -197,14 +206,18 @@ object ViewerEngine {
         password?.takeIf { it.isNotBlank() }?.let { payload.put("password", it) }
         signaling?.send("room.join", payload)
         state("joining", "正在加入房间…")
-        log("请求加入房间 ${code ?: token}")
+        log("发送 room.join（code=${code ?: "-"} token=${token ?: "-"}）")
+        main.removeCallbacks(joinTimeout)
+        main.postDelayed(joinTimeout, 10_000)
     }
 
     private fun handleSignal(type: String, payload: JSONObject) {
         if (!running) return
         when (type) {
             "room.state" -> {
+                main.removeCallbacks(joinTimeout)
                 val room = payload.optJSONObject("room") ?: return
+                log("收到 room.state（${room.optString("roomCode")}）")
                 val code = room.optString("roomCode")
                 val dm = room.optBoolean("danmaku", true)
                 if (dm != danmakuEnabled) {
@@ -241,11 +254,13 @@ object ViewerEngine {
             }
 
             "room.pending" -> {
+                main.removeCallbacks(joinTimeout)
                 pendingApproval = true
                 state("pending", "等待房主批准加入…")
             }
 
             "room.approved" -> {
+                main.removeCallbacks(joinTimeout)
                 pendingApproval = false
                 state("joined", "房主已批准，等待画面…")
                 log("房主已批准加入")
@@ -341,6 +356,7 @@ object ViewerEngine {
             }
 
             "error" -> {
+                main.removeCallbacks(joinTimeout)
                 val code = payload.optInt("code")
                 val msg = payload.optString("message", "发生错误")
                 log("服务端错误 $code: $msg")

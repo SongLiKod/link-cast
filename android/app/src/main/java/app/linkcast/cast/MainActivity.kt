@@ -426,6 +426,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         resetRoomUi()
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
+        stopService(Intent(this, ScreenShareService::class.java))
         appendLog("房间已结束：$reason")
     }
 

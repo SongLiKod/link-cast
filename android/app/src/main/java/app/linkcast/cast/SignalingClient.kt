@@ -67,7 +67,7 @@ class SignalingClient(
     private fun openSocket() {
         if (closedByUser) return
         main.post { onStatus(if (attempt == 0) "connecting" else "reconnecting") }
-        client.newWebSocket(request, listener)
+        ws = client.newWebSocket(request, listener)
     }
 
     fun send(type: String, payload: JSONObject) {
@@ -119,6 +119,7 @@ class SignalingClient(
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             connected = true
+            ws = webSocket
             attempt = 0
             main.post { onStatus("open") }
             startPing()

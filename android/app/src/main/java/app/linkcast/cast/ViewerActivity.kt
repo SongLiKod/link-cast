@@ -36,8 +36,10 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private lateinit var etDanmaku: EditText
     private lateinit var btnViewerDanmaku: Button
     private lateinit var btnSendDanmaku: Button
+    private lateinit var tvViewerLog: TextView
 
     private val danmakuLines = ArrayDeque<String>()
+    private val logLines = ArrayDeque<String>()
     private var danmakuEnabled = true
     private var danmakuShow = true
 
@@ -64,6 +66,7 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         etDanmaku = findViewById(R.id.etViewerDanmaku)
         btnViewerDanmaku = findViewById(R.id.btnViewerDanmaku)
         btnSendDanmaku = findViewById(R.id.btnViewerSendDanmaku)
+        tvViewerLog = findViewById(R.id.tvViewerLog)
 
         btnViewerDanmaku.setOnClickListener {
             danmakuShow = !danmakuShow
@@ -181,7 +184,7 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
                 tvStatus.visibility = View.VISIBLE
             }
 
-            "joining", "pending", "reconnecting", "sender_left" -> {
+            "joining", "pending", "reconnecting", "sender_left", "join_timeout" -> {
                 if (detail.isNotEmpty()) tvStatus.text = detail
                 tvStatus.visibility = View.VISIBLE
             }
@@ -270,6 +273,9 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
 
     override fun onLog(line: String) {
         Log.d("LinkCastViewer", line)
+        logLines.addLast(line)
+        while (logLines.size > 4) logLines.removeFirst()
+        tvViewerLog.text = logLines.joinToString("\n")
     }
 
     companion object {

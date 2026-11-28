@@ -9,12 +9,8 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
-import android.media.projection.MediaProjection
-import android.media.projection.MediaProjectionManager
 import android.os.Build
-import android.os.Handler
 import android.os.IBinder
-import android.os.Looper
 
 /**
  * 投屏前台服务：持有 MediaProjection 生命周期（Android 14+ 要求
@@ -61,20 +57,7 @@ class ScreenShareService : Service() {
             return START_NOT_STICKY
         }
 
-        val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
-        val projection = pm.getMediaProjection(resultCode, data)
-        if (projection == null) {
-            stopSelf()
-            return START_NOT_STICKY
-        }
-        projection.registerCallback(object : MediaProjection.Callback() {
-            override fun onStop() {
-                // 系统侧停止（用户点系统停止按钮/权限撤销）
-                stopSelf()
-            }
-        }, Handler(Looper.getMainLooper()))
-
-        CastEngine.start(applicationContext, projection, data, host, name, receiverUrl, systemAudio, roomCodeInput)
+        CastEngine.start(applicationContext, data, host, name, receiverUrl, systemAudio, roomCodeInput)
         return START_NOT_STICKY
     }
 

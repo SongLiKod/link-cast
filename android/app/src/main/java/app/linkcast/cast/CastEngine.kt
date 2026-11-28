@@ -125,7 +125,6 @@ object CastEngine {
     @Synchronized
     fun start(
         ctx: Context,
-        mp: MediaProjection,
         permIntent: Intent,
         host: String,
         name: String,
@@ -141,7 +140,6 @@ object CastEngine {
         receiverBase = receiverUrl.trim()
         desiredRoomCode = roomCodeInput.trim()
         danmakuEnabled = true
-        projection = mp
         joinedOnce = false
         rejoinPending = false
         roomCode = ""
@@ -157,10 +155,7 @@ object CastEngine {
                 else "未授予麦克风权限，系统声音未开启",
             )
         }
-        SystemAudioCapture.configure(mp, wantSystemAudio)
 
-        // 必须在采集开始前注册（Android 14+ 要求）
-        mp.registerCallback(projectionCallback, main)
         iceServers.clear()
         iceServers.add(
             PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer(),
@@ -171,6 +166,7 @@ object CastEngine {
         } catch (e: Exception) {
             log("WebRTC 初始化失败: ${e.message}")
             running = false
+            main.post { listener?.onRoomClosed("WebRTC 初始化失败") }
             return
         }
 
@@ -181,16 +177,23 @@ object CastEngine {
             captureH = h
             textureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
             videoSource = factory!!.createVideoSource(true)
-            // 该 fork 的构造签名为 (采集授权 Intent, MediaProjection.Callback)
-            capturer = ScreenCapturerAndroid(permIntent, projectionCallback)
-            capturer!!.initialize(textureHelper, ctx.applicationContext, videoSource!!.capturerObserver)
-            capturer!!.startCapture(w, h, 30)
+            // 该 fork 的构造签名为 (采集授权 Intent, MediaProjection.Callback)，
+            // MediaProjection 由 ScreenCapturerAndroid 在 startCapture 时创建。
+            // 不能再在 Service 里 getMediaProjection，否则会报
+            // "Don't re-use the resultData to retrieve the same projection instance"。
+            val screenCapturer = ScreenCapturerAndroid(permIntent, projectionCallback)
+            capturer = screenCapturer
+            screenCapturer.initialize(textureHelper, ctx.applicationContext, videoSource!!.capturerObserver)
+            screenCapturer.startCapture(w, h, 30)
+            projection = screenCapturer.mediaProjection
+            SystemAudioCapture.configure(projection, wantSystemAudio)
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
             videoTrack!!.setEnabled(true)
             log("采集已启动 ${w}x${h}@30fps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
             stopInternal(leaveRoom = false, stopProjection = true)
+            main.post { listener?.onRoomClosed("屏幕采集失败") }
             return
         }
 
@@ -201,10 +204,13 @@ object CastEngine {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
-            if (!running) return // 主动停止流程已自行清理，避免重复 teardown
-            log("系统停止了屏幕采集")
-            stopInternal(leaveRoom = true, stopProjection = false)
-            main.post { listener?.onRoomClosed("采集已停止") }
+            // ScreenCapturerAndroid 在采集线程回调；统一切回主线程清理
+            main.post {
+                if (!running) return@post // 主动停止流程已自行清理，避免重复 teardown
+                log("系统停止了屏幕采集")
+                stopInternal(leaveRoom = true, stopProjection = false)
+                listener?.onRoomClosed("采集已停止")
+            }
         }
     }
 
