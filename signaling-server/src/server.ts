@@ -8,6 +8,7 @@ import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
   ErrorCode,
+  DANMAKU_MAX_LEN,
   HEARTBEAT_TIMEOUT_MS,
   envelope,
   isPeer,
@@ -16,6 +17,8 @@ import {
   type ClientMessageType,
   type CreateRoomReq,
   type CtrlReq,
+  type DanmakuSendReq,
+  type DanmakuSetReq,
   type Entitlement,
   type JoinRoomReq,
   type Peer,
@@ -56,6 +59,7 @@ export function createAppServer(config: ServerConfig): AppServer {
   const joinLimiter = new SlidingWindowLimiter(60, 60_000);
   const invalidJoinLimiter = new SlidingWindowLimiter(10, 60_000);
   const msgLimiter = new SlidingWindowLimiter(120, 10_000);
+  const danmakuLimiter = new SlidingWindowLimiter(20, 10_000);
 
   const http: HttpServer = createHttpServer((req, res) => {
     const url = req.url ?? "/";
@@ -158,6 +162,7 @@ export function createAppServer(config: ServerConfig): AppServer {
         password: typeof payload.password === "string" ? payload.password : undefined,
         ttlMs: typeof payload.ttlMs === "number" ? payload.ttlMs : undefined,
         maxPeers: typeof payload.maxPeers === "number" ? Math.min(Math.max(payload.maxPeers, 1), 16) : undefined,
+        roomCode: typeof payload.roomCode === "string" ? payload.roomCode : undefined,
       });
     } catch (err) {
       sendError(conn, ErrorCode.INVALID_MESSAGE, (err as Error).message);
@@ -377,6 +382,49 @@ export function createAppServer(config: ServerConfig): AppServer {
     send(target, type, { ...payload, from: conn.deviceId });
   }
 
+  /** 房主开关弹幕：广播给房间内所有人（包括观看端） */
+  function handleDanmakuSet(conn: ClientConn, payload: DanmakuSetReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (conn.deviceId !== room.ownerDeviceId) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "仅房主可设置弹幕开关");
+      return;
+    }
+    if (typeof payload?.enabled !== "boolean") {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "enabled 必须为布尔值");
+      return;
+    }
+    room.setDanmaku(payload.enabled);
+    broadcastRoom(room, "room.danmaku", { enabled: payload.enabled });
+    log.info(`danmaku ${payload.enabled ? "enabled" : "disabled"} in ${room.roomCode}`);
+  }
+
+  /** 房间内任意成员发弹幕：房主关闭时拒绝，开启时广播给所有人 */
+  function handleDanmakuSend(conn: ClientConn, payload: DanmakuSendReq): void {
+    const room = requireRoom(conn);
+    if (!room) return;
+    if (!room.danmaku) {
+      sendError(conn, ErrorCode.INVALID_MESSAGE, "房主已关闭弹幕");
+      return;
+    }
+    if (!danmakuLimiter.try(conn.deviceId)) {
+      sendError(conn, ErrorCode.RATE_LIMITED, "弹幕发送过于频繁", true);
+      return;
+    }
+    const text = String(payload?.text ?? "")
+      .replace(/[\r\n\t]+/g, " ")
+      .trim()
+      .slice(0, DANMAKU_MAX_LEN);
+    if (!text) return;
+    broadcastRoom(room, "danmaku.new", {
+      id: genId("dm"),
+      from: conn.deviceId,
+      deviceName: conn.peer.deviceName,
+      text,
+      ts: Date.now(),
+    });
+  }
+
   function handleRelayAssign(conn: ClientConn): void {
     const ent = entitlementOf(conn.deviceId);
     if (config.relayRequiresEntitlement && !ent.features.relay && ent.relayUsedBytes >= ent.relayQuotaBytes) {
@@ -485,6 +533,12 @@ export function createAppServer(config: ServerConfig): AppServer {
       case "ctrl.grant":
       case "ctrl.revoke":
         handleCtrl(conn, type as ClientMessageType, payload as CtrlReq);
+        return;
+      case "room.danmaku":
+        handleDanmakuSet(conn, payload as DanmakuSetReq);
+        return;
+      case "danmaku.send":
+        handleDanmakuSend(conn, payload as DanmakuSendReq);
         return;
       case "relay.assign":
         handleRelayAssign(conn);

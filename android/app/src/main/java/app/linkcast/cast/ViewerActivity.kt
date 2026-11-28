@@ -18,6 +18,7 @@ import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
 import org.webrtc.VideoTrack
+import java.util.ArrayDeque
 import java.util.Locale
 
 /**
@@ -31,6 +32,14 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private lateinit var tvStats: TextView
     private lateinit var tvStatus: TextView
     private lateinit var btnMute: Button
+    private lateinit var tvDanmaku: TextView
+    private lateinit var etDanmaku: EditText
+    private lateinit var btnViewerDanmaku: Button
+    private lateinit var btnSendDanmaku: Button
+
+    private val danmakuLines = ArrayDeque<String>()
+    private var danmakuEnabled = true
+    private var danmakuShow = true
 
     private var eglBase: EglBase? = null
     private var track: VideoTrack? = null
@@ -51,6 +60,23 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         tvStats = findViewById(R.id.tvViewerStats)
         tvStatus = findViewById(R.id.tvViewerStatus)
         btnMute = findViewById(R.id.btnViewerMute)
+        tvDanmaku = findViewById(R.id.tvViewerDanmaku)
+        etDanmaku = findViewById(R.id.etViewerDanmaku)
+        btnViewerDanmaku = findViewById(R.id.btnViewerDanmaku)
+        btnSendDanmaku = findViewById(R.id.btnViewerSendDanmaku)
+
+        btnViewerDanmaku.setOnClickListener {
+            danmakuShow = !danmakuShow
+            renderDanmakuState()
+        }
+        btnSendDanmaku.setOnClickListener {
+            val text = etDanmaku.text.toString().trim()
+            if (text.isNotEmpty() && danmakuEnabled) {
+                ViewerEngine.sendDanmaku(text)
+                etDanmaku.setText("")
+            }
+        }
+        renderDanmakuState()
 
         eglBase = EglBase.create()
         renderer.init(eglBase!!.eglBaseContext, null)
@@ -203,6 +229,36 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             .setNegativeButton("取消") { _, _ -> finish() }
             .setOnCancelListener { finish() }
             .show()
+    }
+
+    override fun onDanmaku(fromName: String, text: String) {
+        danmakuLines.addLast("$fromName：$text")
+        while (danmakuLines.size > 6) danmakuLines.removeFirst()
+        renderDanmakuState()
+    }
+
+    override fun onDanmakuEnabled(enabled: Boolean) {
+        danmakuEnabled = enabled
+        if (!enabled) {
+            danmakuLines.clear()
+            etDanmaku.setText("")
+        }
+        renderDanmakuState()
+    }
+
+    private fun renderDanmakuState() {
+        val visible = danmakuEnabled && danmakuShow && danmakuLines.isNotEmpty()
+        tvDanmaku.visibility = if (visible) View.VISIBLE else View.GONE
+        tvDanmaku.text = danmakuLines.joinToString("\n")
+        btnViewerDanmaku.isEnabled = danmakuEnabled
+        btnViewerDanmaku.text = when {
+            !danmakuEnabled -> "房主已关弹幕"
+            danmakuShow -> "弹幕开"
+            else -> "弹幕关"
+        }
+        etDanmaku.isEnabled = danmakuEnabled
+        btnSendDanmaku.isEnabled = danmakuEnabled
+        etDanmaku.hint = if (danmakuEnabled) "发条弹幕…" else "弹幕已关闭"
     }
 
     override fun onEnded(reason: String) {

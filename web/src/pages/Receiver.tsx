@@ -16,6 +16,7 @@ import { CastCanvas, type CastFit } from "../components/CastCanvas";
 import { StatsBar } from "../components/StatsBar";
 import { PeerList } from "../components/PeerList";
 import { DiagPanel, type DiagItem } from "../components/DiagPanel";
+import { DanmakuLayer, type DanmakuItem } from "../components/Danmaku";
 
 export interface ReceiverRoute {
   path: string;
@@ -52,6 +53,14 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [ctrlActive, setCtrlActive] = useState(false);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [isFs, setIsFs] = useState(false);
+  const [controlsVisible, setControlsVisible] = useState(true);
+  const [orientation, setOrientation] = useState<"portrait" | "landscape">(() =>
+    typeof window === "undefined" || window.innerHeight > window.innerWidth ? "portrait" : "landscape",
+  );
+  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuShow, setDanmakuShow] = useState(true);
+  const [danmakuText, setDanmakuText] = useState("");
+  const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
   // ---- 引用 ----
   const signalRef = useRef<SignalingClient | null>(null);
@@ -67,6 +76,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const remoteIdRef = useRef<string | null>(null);
   const mutedRef = useRef(true);
+  const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastMoveAtRef = useRef(0);
 
   const roomPeers = room?.peers ?? [];
   const others = roomPeers.filter((p) => p.deviceId !== selfId);
@@ -110,6 +121,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         setWaitingApproval(false);
         setPasswordReq(false);
         setJoining(false);
+        setDanmakuOn(r.danmaku !== false);
       }),
       sig.on("room.pending", () => {
         setWaitingApproval(true);
@@ -134,6 +146,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         setRoom((prev) => (prev ? { ...prev, peers: prev.peers.filter((p) => p.deviceId !== id) } : prev));
         if (id === remoteIdRef.current) teardownLink();
         if (id !== selfId) toast("发送端已离开", "warning");
+      }),
+      sig.on("room.danmaku", (payload) => {
+        const enabled = Boolean(payload.enabled);
+        setDanmakuOn(enabled);
+        if (!enabled) setDanmakuItems([]);
+        toast(enabled ? "房主已开启弹幕" : "房主已关闭弹幕", "info");
+      }),
+      sig.on("danmaku.new", (payload) => {
+        const item = payload as unknown as DanmakuItem;
+        setDanmakuItems((prev) => [...prev.slice(-49), item]);
       }),
       sig.on("room.kicked", (payload) => {
         toast(`已被移出房间：${String(payload.reason ?? "")}`, "danger");
@@ -403,11 +425,74 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
   }, []);
 
+  // 记录屏幕方向（手机旋转/锁定后更新按钮高亮）
+  useEffect(() => {
+    const update = () => setOrientation(window.innerHeight > window.innerWidth ? "portrait" : "landscape");
+    update();
+    window.addEventListener("resize", update);
+    const so = window.screen?.orientation;
+    so?.addEventListener?.("change", update);
+    return () => {
+      window.removeEventListener("resize", update);
+      so?.removeEventListener?.("change", update);
+    };
+  }, []);
+
+  // 全屏时按钮 5 秒无操作自动隐藏
+  useEffect(() => {
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    hideControlsTimerRef.current = null;
+    setControlsVisible(true);
+    if (isFs) {
+      hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 5000);
+    }
+    return () => {
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = null;
+    };
+  }, [isFs]);
+
+  function showControls(): void {
+    if (!isFs) return;
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 5000);
+  }
+
+  function onStagePointerMove(): void {
+    if (!isFs) return;
+    const now = Date.now();
+    if (now - lastMoveAtRef.current < 400) return;
+    lastMoveAtRef.current = now;
+    showControls();
+  }
+
+  async function rotateTo(target: "portrait" | "landscape"): Promise<void> {
+    const so = window.screen?.orientation as (ScreenOrientation & { lock?: (orientation: string) => Promise<void> }) | undefined;
+    try {
+      if (!so?.lock) {
+        toast("当前浏览器不支持锁定屏幕方向", "warning");
+        return;
+      }
+      await so.lock(target);
+      setOrientation(target);
+    } catch {
+      toast("旋转失败：请在手机全屏下使用（桌面浏览器通常不支持方向锁定）", "warning");
+    }
+    showControls();
+  }
+
   async function toggleFullscreen(): Promise<void> {
     const stage = stageRef.current;
     const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     try {
       if (document.fullscreenElement === stage) {
+        const so = window.screen?.orientation as (ScreenOrientation & { unlock?: () => void }) | undefined;
+        try {
+          so?.unlock?.();
+        } catch {
+          /* 部分浏览器不支持 unlock */
+        }
         await document.exitFullscreen();
         return;
       }
@@ -420,6 +505,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     } catch {
       toast("当前浏览器不支持全屏", "warning");
     }
+  }
+
+  function toggleDanmakuShow(): void {
+    setDanmakuShow((prev) => !prev);
+  }
+
+  function sendDanmaku(): void {
+    const text = danmakuText.trim();
+    if (!text || !danmakuOn) return;
+    signalRef.current?.send("danmaku.send", { text });
+    setDanmakuText("");
   }
 
   // ---- 录制 / 截图 / 文件 ----
@@ -492,7 +588,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       {
         label: "画面",
         status: hasVideo ? "ok" : "warn",
-        detail: hasVideo ? `${sample?.codec ?? ""} · ${sample?.bitrateKbps ?? 0} kbps · ${sample?.fps ?? 0} fps` : waitingApproval ? "等待房主审批" : "未收到画面",
+        detail: hasVideo ? `${sample?.codec ? sample.codec.toUpperCase() : "—"} · ${sample?.bitrateKbps ?? 0} kbps · ${sample?.fps ?? 0} fps` : waitingApproval ? "等待房主审批" : "未收到画面",
       },
       {
         label: "延迟",
@@ -587,6 +683,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         <div
           className="viewer-stage"
           ref={stageRef}
+          onPointerDown={showControls}
+          onPointerMove={onStagePointerMove}
           onDoubleClick={() => {
             if (!ctrlGranted) void toggleFullscreen();
           }}
@@ -611,7 +709,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               />
             }
           />
-          <div className="stage-actions" onDoubleClick={(e) => e.stopPropagation()}>
+          <DanmakuLayer items={danmakuItems} visible={danmakuOn && danmakuShow} />
+          <div className={`stage-actions ${isFs && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
             {isFs && (
               <>
                 <button
@@ -619,20 +718,50 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                   disabled={!hasAudio}
                   title={hasAudio ? (muted ? "开启声音" : "静音") : "发送端未共享声音"}
                   aria-label={hasAudio ? (muted ? "开启声音" : "静音") : "无声音"}
-                  onClick={() => setMuted(!muted)}
+                  onClick={() => {
+                    setMuted(!muted);
+                    showControls();
+                  }}
                 >
                   {hasAudio ? (muted ? "🔇" : "🔊") : "🔇"}
                 </button>
-                <button className="stage-btn" title="截图" aria-label="截图" onClick={() => void takeScreenshot()}>
+                <button
+                  className="stage-btn"
+                  title="截图"
+                  aria-label="截图"
+                  onClick={() => {
+                    void takeScreenshot();
+                    showControls();
+                  }}
+                >
                   📷
                 </button>
                 <button
                   className="stage-btn"
                   title={rec.recording ? "停止录制" : "开始录制"}
                   aria-label={rec.recording ? "停止录制" : "开始录制"}
-                  onClick={() => void toggleRecord()}
+                  onClick={() => {
+                    void toggleRecord();
+                    showControls();
+                  }}
                 >
                   {rec.recording ? "■" : "●"}
+                </button>
+                <button
+                  className={`stage-btn ${orientation === "portrait" ? "active" : ""}`}
+                  title="竖屏"
+                  aria-label="竖屏"
+                  onClick={() => void rotateTo("portrait")}
+                >
+                  竖
+                </button>
+                <button
+                  className={`stage-btn ${orientation === "landscape" ? "active" : ""}`}
+                  title="横屏"
+                  aria-label="横屏"
+                  onClick={() => void rotateTo("landscape")}
+                >
+                  横
                 </button>
               </>
             )}
@@ -664,6 +793,30 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               ● 录制 <span className="num">{formatDuration(rec.elapsed)}</span> · <span className="num">{formatBytes(rec.bytes)}</span>
             </span>
           )}
+        </div>
+
+        <div className="row danmaku-bar">
+          <button
+            className={`btn btn-sm ${danmakuOn && danmakuShow ? "btn-primary" : ""}`}
+            disabled={!danmakuOn}
+            title={danmakuOn ? "显示/隐藏自己看到的弹幕" : "房主已关闭弹幕"}
+            onClick={toggleDanmakuShow}
+          >
+            {!danmakuOn ? "房主已关闭弹幕" : danmakuShow ? "弹幕显示中" : "弹幕已隐藏"}
+          </button>
+          <input
+            type="text"
+            value={danmakuText}
+            onChange={(e) => setDanmakuText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && sendDanmaku()}
+            placeholder={danmakuOn ? "发条弹幕，房间里所有人都能看到…" : "弹幕已关闭"}
+            disabled={!danmakuOn}
+            maxLength={200}
+            style={{ flex: 1 }}
+          />
+          <button className="btn btn-sm btn-primary" disabled={!danmakuOn || !danmakuText.trim()} onClick={sendDanmaku}>
+            发送弹幕
+          </button>
         </div>
 
         <hr className="sep" />

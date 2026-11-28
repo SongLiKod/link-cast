@@ -34,6 +34,8 @@ export interface RoomSummary {
   ownerDeviceId: string;
   maxPeers: number;
   hasPassword: boolean;
+  /** 房主是否开启弹幕（默认开启） */
+  danmaku: boolean;
   peers: Peer[];
 }
 
@@ -44,6 +46,8 @@ export type CreateRoomReq = {
   password?: string;
   ttlMs?: number;
   maxPeers?: number;
+  /** 可选：手动指定 6 位房间号，留空自动生成 */
+  roomCode?: string;
   device: Peer;
 };
 
@@ -69,6 +73,13 @@ export type RelayAssignReq = { to?: string };
 
 export type CtrlReq = { to: string; scope: "input" | "clipboard" | "file" };
 export type CtrlResp = { to: string; scope: "input" | "clipboard" | "file" };
+
+/** 房主开关弹幕 */
+export type DanmakuSetReq = { enabled: boolean };
+/** 房间内发送一条弹幕（所有人可见） */
+export type DanmakuSendReq = { text: string };
+
+export const DANMAKU_MAX_LEN = 200;
 
 export type StatsReport = {
   stage: "capture" | "encode" | "net" | "decode";
@@ -104,6 +115,15 @@ export type PongMsg = { t: number };
 export type StatsAckMsg = { ok: true };
 export type RtcRestartMsg = { from: string; reason: string };
 
+export type RoomDanmakuMsg = { enabled: boolean };
+export type DanmakuNewMsg = {
+  id: string;
+  from: string;
+  deviceName: string;
+  text: string;
+  ts: number;
+};
+
 /**
  * 全量消息表：key = type
  */
@@ -122,6 +142,8 @@ export interface ClientMessageMap {
   "ctrl.request": CtrlReq;
   "ctrl.grant": CtrlResp;
   "ctrl.revoke": CtrlResp;
+  "room.danmaku": DanmakuSetReq;
+  "danmaku.send": DanmakuSendReq;
   "stats.report": StatsReport;
   ping: { t: number };
 }
@@ -147,6 +169,8 @@ export interface ServerMessageMap {
   "ctrl.request": CtrlReq & { from: string };
   "ctrl.grant": CtrlResp & { from: string };
   "ctrl.revoke": CtrlResp & { from: string };
+  "room.danmaku": RoomDanmakuMsg;
+  "danmaku.new": DanmakuNewMsg;
   error: ErrorMsg;
   pong: PongMsg;
   "stats.ack": StatsAckMsg;
@@ -155,14 +179,14 @@ export interface ServerMessageMap {
 export type ClientPayload<T extends ClientMessageType> = ClientMessageMap[T];
 export type ServerPayload<T extends ServerMessageType> = ServerMessageMap[T];
 
-export type ClientMessageType = "room.create" | "room.join" | "room.leave" | "room.kick" | "room.approve" | "room.reject" | "rtc.offer" | "rtc.answer" | "rtc.candidate" | "rtc.restart" | "relay.assign" | "ctrl.request" | "ctrl.grant" | "ctrl.revoke" | "stats.report" | "ping";
+export type ClientMessageType = "room.create" | "room.join" | "room.leave" | "room.kick" | "room.approve" | "room.reject" | "rtc.offer" | "rtc.answer" | "rtc.candidate" | "rtc.restart" | "relay.assign" | "ctrl.request" | "ctrl.grant" | "ctrl.revoke" | "room.danmaku" | "danmaku.send" | "stats.report" | "ping";
 
-export type ServerMessageType = "room.state" | "room.peers" | "peer.joined" | "peer.left" | "room.approval_request" | "room.approved" | "room.rejected" | "room.pending" | "room.kicked" | "room.ended" | "rtc.offer" | "rtc.answer" | "rtc.candidate" | "rtc.restart" | "relay.assign" | "entitlement.update" | "ctrl.request" | "ctrl.grant" | "ctrl.revoke" | "error" | "pong" | "stats.ack";
+export type ServerMessageType = "room.state" | "room.peers" | "peer.joined" | "peer.left" | "room.approval_request" | "room.approved" | "room.rejected" | "room.pending" | "room.kicked" | "room.ended" | "rtc.offer" | "rtc.answer" | "rtc.candidate" | "rtc.restart" | "relay.assign" | "entitlement.update" | "ctrl.request" | "ctrl.grant" | "ctrl.revoke" | "room.danmaku" | "danmaku.new" | "error" | "pong" | "stats.ack";
 
 export const CLIENT_MESSAGE_TYPES: ReadonlySet<string> = new Set<ClientMessageType>([
   "room.create", "room.join", "room.leave", "room.kick", "room.approve", "room.reject",
   "rtc.offer", "rtc.answer", "rtc.candidate", "rtc.restart", "relay.assign",
-  "ctrl.request", "ctrl.grant", "ctrl.revoke", "stats.report", "ping",
+  "ctrl.request", "ctrl.grant", "ctrl.revoke", "room.danmaku", "danmaku.send", "stats.report", "ping",
 ]);
 
 export const SERVER_MESSAGE_TYPES: ReadonlySet<string> = new Set<ServerMessageType>([
@@ -170,6 +194,7 @@ export const SERVER_MESSAGE_TYPES: ReadonlySet<string> = new Set<ServerMessageTy
   "room.approved", "room.rejected", "room.pending", "room.kicked", "room.ended",
   "rtc.offer", "rtc.answer", "rtc.candidate", "rtc.restart", "relay.assign",
   "entitlement.update", "ctrl.request", "ctrl.grant", "ctrl.revoke",
+  "room.danmaku", "danmaku.new",
   "error", "pong", "stats.ack",
 ]);
 

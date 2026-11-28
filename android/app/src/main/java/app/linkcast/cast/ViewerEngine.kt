@@ -37,6 +37,8 @@ object ViewerEngine {
         fun onState(state: String, detail: String)
         fun onVideoTrack(track: VideoTrack?)
         fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int)
+        fun onDanmaku(fromName: String, text: String)
+        fun onDanmakuEnabled(enabled: Boolean)
         fun onNeedPassword()
         fun onEnded(reason: String)
         fun onLog(line: String)
@@ -62,6 +64,7 @@ object ViewerEngine {
     private var remoteId: String? = null
     private var relayTried = false
     private var pendingApproval = false
+    private var danmakuEnabled = true
     private val pendingIce = mutableListOf<IceCandidate>()
     private val iceServers = mutableListOf<PeerConnection.IceServer>()
     private var lastBytes = -1L
@@ -98,6 +101,7 @@ object ViewerEngine {
         relayTried = false
         remoteId = null
         pendingApproval = false
+        danmakuEnabled = true
         lastBytes = -1L
         lastTs = 0L
         running = true
@@ -143,6 +147,7 @@ object ViewerEngine {
         relayTried = false
         remoteId = null
         pendingApproval = false
+        danmakuEnabled = true
         lastBytes = -1L
         lastTs = 0L
         main.post { listener?.onVideoTrack(null) }
@@ -153,6 +158,12 @@ object ViewerEngine {
     fun submitPassword(pwd: String) {
         password = pwd
         join()
+    }
+
+    fun sendDanmaku(text: String) {
+        val body = text.trim()
+        if (body.isEmpty() || !danmakuEnabled) return
+        signaling?.send("danmaku.send", JSONObject().put("text", body.take(200)))
     }
 
     /** 静音远端音频（WebRTC 远端音轨默认自动播放） */
@@ -195,6 +206,11 @@ object ViewerEngine {
             "room.state" -> {
                 val room = payload.optJSONObject("room") ?: return
                 val code = room.optString("roomCode")
+                val dm = room.optBoolean("danmaku", true)
+                if (dm != danmakuEnabled) {
+                    danmakuEnabled = dm
+                    main.post { listener?.onDanmakuEnabled(dm) }
+                }
                 val peers = room.optJSONArray("peers") ?: JSONArray()
                 val self = appCtx?.let { DeviceId.get(it) }
                 for (i in 0 until peers.length()) {
@@ -311,6 +327,18 @@ object ViewerEngine {
 
             "room.ended" -> endWith("房间已结束")
             "room.kicked" -> endWith("已被移出房间：${payload.optString("reason", "")}")
+
+            "room.danmaku" -> {
+                val enabled = payload.optBoolean("enabled", true)
+                danmakuEnabled = enabled
+                main.post { listener?.onDanmakuEnabled(enabled) }
+            }
+
+            "danmaku.new" -> {
+                val name = payload.optString("deviceName", "观众")
+                val text = payload.optString("text")
+                if (text.isNotEmpty()) main.post { listener?.onDanmaku(name, text) }
+            }
 
             "error" -> {
                 val code = payload.optInt("code")

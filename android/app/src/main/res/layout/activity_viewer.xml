@@ -63,33 +63,112 @@
     </LinearLayout>
 
     <LinearLayout
+        android:id="@+id/danmakuBox"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_gravity="top"
+        android:layout_marginTop="58dp"
+        android:orientation="vertical"
+        android:paddingHorizontal="12dp"
+        android:paddingVertical="6dp">
+
+        <TextView
+            android:id="@+id/tvViewerDanmaku"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:maxLines="6"
+            android:shadowColor="#CC000000"
+            android:shadowDx="0"
+            android:shadowDy="1"
+            android:shadowRadius="4"
+            android:text=""
+            android:textColor="#FFFFFF"
+            android:textSize="13sp"
+            android:textStyle="bold" />
+    </LinearLayout>
+
+    <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="wrap_content"
         android:layout_gravity="bottom"
         android:background="#66000000"
-        android:gravity="center"
-        android:orientation="horizontal"
+        android:orientation="vertical"
         android:padding="10dp">
 
-        <Button
-            android:id="@+id/btnViewerMute"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:backgroundTint="#33FFFFFF"
-            android:text="🔊 声音"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
-        <Button
-            android:id="@+id/btnViewerExit"
-            android:layout_width="wrap_content"
-            android:layout_height="40dp"
-            android:layout_marginStart="10dp"
-            android:backgroundTint="#33F53F3F"
-            android:text="退出观看"
-            android:textAllCaps="false"
-            android:textColor="#FFFFFF"
-            android:textSize="13sp" />
+            <Button
+                android:id="@+id/btnViewerDanmaku"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#33FFFFFF"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="弹幕开"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+
+            <EditText
+                android:id="@+id/etViewerDanmaku"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:layout_marginStart="6dp"
+                android:hint="发条弹幕…"
+                android:importantForAutofill="no"
+                android:inputType="text"
+                android:maxLength="200"
+                android:maxLines="1"
+                android:textColor="#FFFFFF"
+                android:textColorHint="#B3FFFFFF"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnViewerSendDanmaku"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="6dp"
+                android:backgroundTint="#33FFFFFF"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="发送"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="6dp"
+            android:gravity="center"
+            android:orientation="horizontal">
+
+            <Button
+                android:id="@+id/btnViewerMute"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:backgroundTint="#33FFFFFF"
+                android:text="🔊 声音"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnViewerExit"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="10dp"
+                android:backgroundTint="#33F53F3F"
+                android:text="退出观看"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+        </LinearLayout>
     </LinearLayout>
 </FrameLayout>

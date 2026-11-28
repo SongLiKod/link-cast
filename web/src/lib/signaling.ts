@@ -197,17 +197,22 @@ export class SignalingClient {
 
   /** 一次性等待（缓冲优先，避免消息先到的竞态） */
   waitFor(type: string, timeoutMs = 8000): Promise<{ type: string; payload: Record<string, unknown> }> {
+    return this.waitForAny([type], timeoutMs);
+  }
+
+  /** 等待任意一种消息（例如 room.state 或 error） */
+  waitForAny(types: string[], timeoutMs = 8000): Promise<{ type: string; payload: Record<string, unknown> }> {
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => {
         const i = this.waiters.findIndex((w) => w.resolve === wrappedResolve);
         if (i >= 0) this.waiters.splice(i, 1);
-        reject(new Error(`等待 ${type} 超时`));
+        reject(new Error(`等待 ${types.join("/")} 超时`));
       }, timeoutMs);
       const wrappedResolve = (m: { type: string; payload: Record<string, unknown> }) => {
         resolve(m);
       };
       this.waiters.push({
-        match: (m) => m.type === type,
+        match: (m) => types.includes(m.type),
         resolve: wrappedResolve,
         reject,
         timer,

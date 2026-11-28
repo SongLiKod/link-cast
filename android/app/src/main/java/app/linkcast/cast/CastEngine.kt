@@ -53,6 +53,8 @@ object CastEngine {
         fun onViewersChanged(count: Int)
         fun onStats(bitrateKbps: Int, fps: Int, rttMs: Int, codec: String)
         fun onCtrlRequest(fromId: String, fromName: String)
+        fun onDanmaku(fromName: String, text: String)
+        fun onDanmakuEnabled(enabled: Boolean)
         fun onLog(line: String)
     }
 
@@ -84,6 +86,8 @@ object CastEngine {
     /** 接收页基址（留空则用 http://<电脑地址>:5173） */
     private var receiverBase = ""
     private var wantSystemAudio = false
+    private var desiredRoomCode = ""
+    private var danmakuEnabled = true
     private var roomCode = ""
     private var roomQrToken = ""
     private var linkUrl = ""
@@ -127,6 +131,7 @@ object CastEngine {
         name: String,
         receiverUrl: String = "",
         systemAudio: Boolean = false,
+        roomCodeInput: String = "",
     ) {
         if (running) return
         running = true
@@ -134,6 +139,8 @@ object CastEngine {
         hostIp = host
         deviceName = name
         receiverBase = receiverUrl.trim()
+        desiredRoomCode = roomCodeInput.trim()
+        danmakuEnabled = true
         projection = mp
         joinedOnce = false
         rejoinPending = false
@@ -248,6 +255,8 @@ object CastEngine {
         eglBase = null
         roomCode = ""
         roomQrToken = ""
+        desiredRoomCode = ""
+        danmakuEnabled = true
         joinedOnce = false
         pendingIce.clear()
         relayRequested.clear()
@@ -355,11 +364,22 @@ object CastEngine {
 
     private fun createRoom() {
         val ctx = appCtx ?: return
-        signaling?.send(
-            "room.create",
-            JSONObject().put("mode", "open").put("device", deviceMsg(ctx)),
-        )
+        val req = JSONObject().put("mode", "open").put("device", deviceMsg(ctx))
+        if (desiredRoomCode.isNotEmpty()) req.put("roomCode", desiredRoomCode)
+        signaling?.send("room.create", req)
         log("已请求创建房间…")
+    }
+
+    /** 房主开关弹幕 */
+    fun setDanmaku(enabled: Boolean) {
+        signaling?.send("room.danmaku", JSONObject().put("enabled", enabled))
+    }
+
+    /** 房间内发弹幕（服务端广播回所有成员） */
+    fun sendDanmaku(text: String) {
+        val body = text.trim()
+        if (body.isEmpty() || !danmakuEnabled) return
+        signaling?.send("danmaku.send", JSONObject().put("text", body.take(200)))
     }
 
     private var appCtx: Context? = null
@@ -372,6 +392,11 @@ object CastEngine {
                     if (!running) return
                     val code = room.optString("roomCode")
                     val token = room.optString("qrToken")
+                    val dm = room.optBoolean("danmaku", true)
+                    if (dm != danmakuEnabled) {
+                        danmakuEnabled = dm
+                        main.post { listener?.onDanmakuEnabled(dm) }
+                    }
                     if (token.isNotEmpty()) roomQrToken = token
                     if (code.isNotEmpty() && code != roomCode) {
                         // 首次创建或断线后重建房间：刷新房间码/二维码
@@ -489,6 +514,18 @@ object CastEngine {
                 main.post { listener?.onCtrlRequest(from, peerName) }
             }
 
+            "room.danmaku" -> {
+                val enabled = payload.optBoolean("enabled", true)
+                danmakuEnabled = enabled
+                main.post { listener?.onDanmakuEnabled(enabled) }
+            }
+
+            "danmaku.new" -> {
+                val name = payload.optString("deviceName", "观众")
+                val text = payload.optString("text")
+                if (text.isNotEmpty()) main.post { listener?.onDanmaku(name, text) }
+            }
+
             "room.ended" -> {
                 val reason = payload.optString("reason", "ended")
                 log("房间已结束：$reason")
@@ -514,6 +551,10 @@ object CastEngine {
                     roomQrToken = ""
                     createRoom()
                     log("原房间已失效，正在重新创建…")
+                } else if (roomCode.isEmpty() && code in 6000..6999) {
+                    // 首次创建失败（如自定义房间号被占用/格式错误）
+                    stopInternal(leaveRoom = false, stopProjection = true)
+                    main.post { listener?.onRoomClosed(msg) }
                 }
             }
 
@@ -799,4 +840,5 @@ object CastEngine {
     fun isRunning(): Boolean = running
     fun roomCode(): String = roomCode
     fun linkUrl(): String = linkUrl
+    fun danmakuEnabled(): Boolean = danmakuEnabled
 }

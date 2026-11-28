@@ -37,6 +37,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private lateinit var etHost: TextView
     private lateinit var etReceiver: TextView
+    private lateinit var etRoomCode: TextView
     private lateinit var etJoin: EditText
     private lateinit var cbSystemAudio: CheckBox
     private lateinit var btnA11y: Button
@@ -53,6 +54,12 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var ivQr: ImageView
     private lateinit var tvLink: TextView
     private lateinit var tvLog: TextView
+    private lateinit var danmakuCard: android.view.View
+    private lateinit var btnDanmakuToggle: Button
+    private lateinit var etDanmaku: EditText
+    private lateinit var btnSendDanmaku: Button
+    private lateinit var tvDanmakuFeed: TextView
+    private var danmakuEnabled = true
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -90,6 +97,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
         etHost = findViewById(R.id.etHost)
         etReceiver = findViewById(R.id.etReceiver)
+        etRoomCode = findViewById(R.id.etRoomCode)
         etJoin = findViewById(R.id.etJoin)
         cbSystemAudio = findViewById(R.id.cbSystemAudio)
         btnA11y = findViewById(R.id.btnA11y)
@@ -106,9 +114,15 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         ivQr = findViewById(R.id.ivQr)
         tvLink = findViewById(R.id.tvLink)
         tvLog = findViewById(R.id.tvLog)
+        danmakuCard = findViewById(R.id.danmakuCard)
+        btnDanmakuToggle = findViewById(R.id.btnDanmakuToggle)
+        etDanmaku = findViewById(R.id.etDanmaku)
+        btnSendDanmaku = findViewById(R.id.btnSendDanmaku)
+        tvDanmakuFeed = findViewById(R.id.tvDanmakuFeed)
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
+        etRoomCode.setText(prefs.getString("roomCode", ""))
         etJoin.setText(prefs.getString("joinInput", ""))
         cbSystemAudio.isChecked = prefs.getBoolean("systemAudio", true)
         if (!SystemAudioCapture.supported) {
@@ -143,6 +157,10 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         findViewById<Button>(R.id.btnCopyLink).setOnClickListener {
             copy("接收链接", tvLink.text.toString())
         }
+        btnDanmakuToggle.setOnClickListener {
+            CastEngine.setDanmaku(!danmakuEnabled)
+        }
+        btnSendDanmaku.setOnClickListener { sendDanmaku() }
 
         CastEngine.bindContext(this)
         if (CastEngine.isRunning()) {
@@ -155,6 +173,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 tvRoomCode.text = code
                 tvLink.text = link
                 roomCard.visibility = android.view.View.VISIBLE
+                danmakuCard.visibility = android.view.View.VISIBLE
+                danmakuEnabled = CastEngine.danmakuEnabled()
+                renderDanmakuState()
                 renderQr(link)
             }
         }
@@ -252,9 +273,15 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             Toast.makeText(this, "请先填写电脑局域网地址", Toast.LENGTH_SHORT).show()
             return
         }
+        val desiredCode = etRoomCode.text.toString().trim()
+        if (desiredCode.isNotEmpty() && !Regex("^\\d{6}$").matches(desiredCode)) {
+            Toast.makeText(this, "自定义房间号需为 6 位数字", Toast.LENGTH_SHORT).show()
+            return
+        }
         prefs.edit()
             .putString("host", host)
             .putString("receiver", receiverInput())
+            .putString("roomCode", desiredCode)
             .putBoolean("systemAudio", cbSystemAudio.isChecked)
             .apply()
         if (CastEngine.isRunning()) {
@@ -291,6 +318,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .putExtra("host", hostInput())
             .putExtra("deviceName", deviceName())
             .putExtra("receiverUrl", receiverInput())
+            .putExtra("roomCode", etRoomCode.text.toString().trim())
             .putExtra("systemAudio", cbSystemAudio.isChecked)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         btnCreate.isEnabled = false
@@ -316,8 +344,30 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         Toast.makeText(this, "${label}已复制", Toast.LENGTH_SHORT).show()
     }
 
+    private fun sendDanmaku() {
+        val text = etDanmaku.text.toString().trim()
+        if (text.isEmpty() || !danmakuEnabled) return
+        CastEngine.sendDanmaku(text)
+        etDanmaku.setText("")
+    }
+
+    private fun renderDanmakuState() {
+        btnDanmakuToggle.text = if (danmakuEnabled) "关闭弹幕" else "开启弹幕"
+        etDanmaku.isEnabled = danmakuEnabled
+        btnSendDanmaku.isEnabled = danmakuEnabled
+        etDanmaku.hint = if (danmakuEnabled) "发条弹幕，房间里所有人都能看到…" else "弹幕已关闭"
+    }
+
+    private fun appendDanmaku(name: String, text: String) {
+        if (tvDanmakuFeed.text.toString() == "还没有弹幕，来发第一条吧") tvDanmakuFeed.setText("")
+        tvDanmakuFeed.append("$name：$text\n")
+        val all = tvDanmakuFeed.text.toString()
+        if (all.length > 1200) tvDanmakuFeed.text = all.takeLast(1200)
+    }
+
     private fun resetRoomUi() {
         roomCard.visibility = android.view.View.GONE
+        danmakuCard.visibility = android.view.View.GONE
         tvViewers.text = "观看端 0"
         tvBitrate.text = "码率 -- kbps"
         tvFps.text = "帧率 -- fps"
@@ -366,6 +416,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvRoomCode.text = roomCode
         tvLink.text = link
         roomCard.visibility = android.view.View.VISIBLE
+        danmakuCard.visibility = android.view.View.VISIBLE
+        renderDanmakuState()
         renderQr(link)
         appendLog("房间就绪，等待观看端扫码…")
     }
@@ -419,6 +471,15 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .setOnCancelListener { CastEngine.respondControl(fromId, false) }
             .setCancelable(true)
             .show()
+    }
+
+    override fun onDanmaku(fromName: String, text: String) {
+        appendDanmaku(fromName, text)
+    }
+
+    override fun onDanmakuEnabled(enabled: Boolean) {
+        danmakuEnabled = enabled
+        renderDanmakuState()
     }
 
     override fun onLog(line: String) {

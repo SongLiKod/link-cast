@@ -669,3 +669,89 @@ hr.sep {
     height: 42px;
   }
 }
+
+/* ===== 弹幕 ===== */
+.danmaku-feed {
+  max-height: 132px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 8px 10px;
+  border-radius: var(--radius-md);
+  background: var(--bg-page);
+  border: 1px solid var(--border-line);
+}
+.danmaku-feed-item {
+  font-size: var(--fs-caption);
+  line-height: 1.5;
+  word-break: break-word;
+}
+.danmaku-name {
+  display: inline-block;
+  margin-right: 6px;
+  color: var(--color-primary);
+  font-weight: 600;
+}
+.danmaku-bar {
+  margin-top: 8px;
+}
+.danmaku-bar input {
+  min-width: 0;
+}
+.danmaku-layer {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  pointer-events: none;
+  z-index: 2;
+  border-radius: inherit;
+}
+.danmaku-item {
+  position: absolute;
+  left: 0;
+  white-space: nowrap;
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.85), 0 0 6px rgba(0, 0, 0, 0.55);
+  animation-name: danmaku-fly;
+  animation-timing-function: linear;
+  animation-fill-mode: forwards;
+  will-change: transform;
+}
+.danmaku-item .danmaku-name {
+  color: #8ec5ff;
+  text-shadow: inherit;
+}
+@keyframes danmaku-fly {
+  from {
+    transform: translateX(100vw);
+  }
+  to {
+    transform: translateX(calc(-100% - 100vw));
+  }
+}
+.stage-actions {
+  transition: opacity 0.2s ease;
+}
+.stage-actions.is-hidden {
+  opacity: 0;
+  pointer-events: none;
+}
+.stage-btn.active {
+  background: var(--color-primary);
+  border-color: var(--color-primary);
+}
+@media (max-width: 720px) {
+  .danmaku-item {
+    font-size: 13px;
+  }
+  .danmaku-bar .btn {
+    white-space: nowrap;
+  }
+  .danmaku-bar input {
+    flex-basis: 100%;
+  }
+}

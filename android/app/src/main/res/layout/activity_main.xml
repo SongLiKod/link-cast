@@ -70,6 +70,17 @@
                     android:importantForAutofill="no"
                     android:textSize="13sp" />
 
+                <EditText
+                    android:id="@+id/etRoomCode"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:hint="自定义房间号（可选，6 位数字，留空自动生成）"
+                    android:inputType="number"
+                    android:maxLength="6"
+                    android:importantForAutofill="no"
+                    android:textSize="13sp" />
+
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
@@ -352,6 +363,82 @@
                             android:textAllCaps="false"
                             style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
                     </LinearLayout>
+                </LinearLayout>
+            </LinearLayout>
+
+            <!-- 弹幕卡：房主开关 + 输入 + 最近消息 -->
+            <LinearLayout
+                android:id="@+id/danmakuCard"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginTop="12dp"
+                android:background="@color/lc_card"
+                android:padding="12dp"
+                android:orientation="vertical"
+                android:visibility="gone"
+                android:elevation="1dp">
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <TextView
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:text="弹幕"
+                        android:textColor="@color/lc_text"
+                        android:textSize="14sp"
+                        android:textStyle="bold" />
+
+                    <Button
+                        android:id="@+id/btnDanmakuToggle"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:text="关闭弹幕"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+                </LinearLayout>
+
+                <TextView
+                    android:id="@+id/tvDanmakuFeed"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:minHeight="36dp"
+                    android:text="还没有弹幕，来发第一条吧"
+                    android:textColor="@color/lc_text2"
+                    android:textSize="12sp" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:orientation="horizontal"
+                    android:gravity="center_vertical">
+
+                    <EditText
+                        android:id="@+id/etDanmaku"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:hint="发条弹幕，房间里所有人都能看到…"
+                        android:inputType="text"
+                        android:importantForAutofill="no"
+                        android:maxLength="200"
+                        android:textSize="13sp" />
+
+                    <Button
+                        android:id="@+id/btnSendDanmaku"
+                        android:layout_width="wrap_content"
+                        android:layout_height="wrap_content"
+                        android:layout_marginStart="8dp"
+                        android:text="发送"
+                        android:textAllCaps="false"
+                        android:textSize="12sp" />
                 </LinearLayout>
             </LinearLayout>
 

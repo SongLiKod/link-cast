@@ -175,6 +175,46 @@ test("signaling server", async (t) => {
     assert.equal(err.code, 4007);
   });
 
+  await t.test("手动房间号创建 + 占用校验", async () => {
+    const o = await connect();
+    o.send("room.create", { mode: "open", roomCode: "654321", device: makeDevice("dev_custom") });
+    const st = await o.waitFor("room.state");
+    assert.equal((st.payload.room as RoomSummary).roomCode, "654321");
+    assert.equal((st.payload.room as RoomSummary).danmaku, true);
+
+    const o2 = await connect();
+    o2.send("room.create", { mode: "open", roomCode: "654321", device: makeDevice("dev_custom2") });
+    const err = await o2.expectError();
+    assert.equal(err.code, 6001);
+  });
+
+  await t.test("弹幕：房主开关 + 房间广播", async () => {
+    const d = await connect();
+    d.send("room.join", { kind: "code", roomCode, device: makeDevice("dev_dm", "弹幕观众") });
+    await d.waitFor("room.state");
+
+    owner.send("danmaku.send", { text: "你好 😀 弹幕" });
+    const got = await d.waitFor("danmaku.new");
+    assert.equal(got.payload.text, "你好 😀 弹幕");
+    assert.equal(got.payload.from, "dev_owner");
+    assert.equal(got.payload.deviceName, "房主");
+
+    owner.send("room.danmaku", { enabled: false });
+    const off = await d.waitFor("room.danmaku");
+    assert.equal(off.payload.enabled, false);
+    d.send("danmaku.send", { text: "关闭后还能发吗" });
+    const denied = await d.expectError();
+    assert.match(denied.message, /关闭弹幕/);
+
+    owner.send("room.danmaku", { enabled: true });
+    const on = await d.waitFor("room.danmaku");
+    assert.equal(on.payload.enabled, true);
+
+    d.send("room.danmaku", { enabled: false });
+    const notOwner = await d.expectError();
+    assert.equal(notOwner.code, 4007);
+  });
+
   await t.test("房间不存在 / 房间码格式错误", async () => {
     const c = await connect();
     c.send("room.join", { kind: "code", roomCode: "999999", device: makeDevice("dev_missing") });

@@ -27,6 +27,8 @@ export interface CreateRoomOpts {
   password?: string;
   ttlMs?: number;
   maxPeers?: number;
+  /** 可选：手动指定 6 位房间号 */
+  roomCode?: string;
 }
 
 export class Room {
@@ -40,12 +42,22 @@ export class Room {
   readonly ownerDeviceId: string;
   private passwordHash?: string;
   private stateValue: RoomState = "open";
+  private danmakuEnabled = true;
   private readonly members = new Map<string, ClientConn>();
   private readonly pending = new Map<string, ClientConn>();
 
   constructor(owner: ClientConn, opts: CreateRoomOpts) {
     this.roomId = genId("rm");
-    this.roomCode = genRoomCode((code) => RoomRegistry.codeExists(code));
+    const desiredCode = opts.roomCode?.trim();
+    let resolvedCode: string;
+    if (desiredCode) {
+      if (!/^\d{6}$/.test(desiredCode)) throw new Error("房间号必须为 6 位数字");
+      if (RoomRegistry.codeExists(desiredCode)) throw new Error("房间号已被占用");
+      resolvedCode = desiredCode;
+    } else {
+      resolvedCode = genRoomCode((code) => RoomRegistry.codeExists(code));
+    }
+    this.roomCode = resolvedCode;
     this.qrToken = `${this.roomId}.${genId("qt").slice(3)}`;
     this.mode = opts.mode;
     this.expiresAt = Date.now() + (opts.ttlMs ?? ROOM_DEFAULT_TTL_MS);
@@ -86,6 +98,14 @@ export class Room {
 
   hasPassword(): boolean {
     return this.passwordHash !== undefined;
+  }
+
+  get danmaku(): boolean {
+    return this.danmakuEnabled;
+  }
+
+  setDanmaku(enabled: boolean): void {
+    this.danmakuEnabled = enabled;
   }
 
   verifyPassword(password: string | undefined): boolean {
@@ -154,6 +174,7 @@ export class Room {
       ownerDeviceId: this.ownerDeviceId,
       maxPeers: this.maxPeers,
       hasPassword: this.hasPassword(),
+      danmaku: this.danmakuEnabled,
       peers: this.peersList.map((c) => c.peer),
     };
   }

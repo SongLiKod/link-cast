@@ -25,6 +25,7 @@ import { toast } from "../lib/toast";
 import { RoomInfo } from "../components/RoomInfo";
 import { PeerList } from "../components/PeerList";
 import { DiagPanel, type DiagItem } from "../components/DiagPanel";
+import { DanmakuFeed, type DanmakuItem } from "../components/Danmaku";
 
 interface ViewerLink {
   session: PeerSession;
@@ -90,6 +91,10 @@ export function SenderPage() {
   const [ctrlLog, setCtrlLog] = useState<string[]>([]);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [creating, setCreating] = useState(false);
+  const [customCode, setCustomCode] = useState("");
+  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuText, setDanmakuText] = useState("");
+  const [danmakuFeed, setDanmakuFeed] = useState<DanmakuItem[]>([]);
 
   // ---- 引用（回调闭包内取最新值）----
   const signalRef = useRef<SignalingClient | null>(null);
@@ -144,6 +149,7 @@ export function SenderPage() {
         const r = payload.room as RoomSummary;
         roomRef.current = r;
         setRoom(r);
+        setDanmakuOn(r.danmaku !== false);
         // 信令断线重连后重新入房：房主先收到服务端对旧连接的 peer.left 广播，
         // 观看端也已关闭其一侧，这里重建全部会话重新 offer（§6.5 恢复）
         if (rejoinPendingRef.current) {
@@ -168,6 +174,11 @@ export function SenderPage() {
         });
         setCtrlPending((prev) => prev.filter((x) => x !== id));
         setCtrlGranted((prev) => prev.filter((x) => x !== id));
+      }),
+      sig.on("room.danmaku", (payload) => setDanmakuOn(Boolean(payload.enabled))),
+      sig.on("danmaku.new", (payload) => {
+        const item = payload as unknown as DanmakuItem;
+        setDanmakuFeed((prev) => [...prev.slice(-49), item]);
       }),
       sig.on("room.approval_request", (payload) => {
         const peer = payload.peer as Peer;
@@ -359,18 +370,37 @@ export function SenderPage() {
     const sig = signalRef.current;
     if (!sig) throw new Error("信令未连接");
     const device = localPeer("both", true);
-    sig.send("room.create", { mode, password: password || undefined, device });
-    const { payload } = await sig.waitFor("room.state", 6000);
-    const r = payload.room as RoomSummary;
+    const code = customCode.trim();
+    sig.send("room.create", { mode, password: password || undefined, roomCode: code || undefined, device });
+    const msg = await sig.waitForAny(["room.state", "error"], 6000);
+    if (msg.type === "error") throw new Error(String(msg.payload.message ?? "创建房间失败"));
+    const r = msg.payload.room as RoomSummary;
     roomRef.current = r;
     setRoom(r);
+    setDanmakuOn(r.danmaku !== false);
     toast(`房间已创建（${r.roomCode}）`, "success");
+  }
+
+  function toggleDanmaku(): void {
+    signalRef.current?.send("room.danmaku", { enabled: !danmakuOn });
+  }
+
+  function sendDanmaku(): void {
+    const text = danmakuText.trim();
+    if (!text || !danmakuOn) return;
+    signalRef.current?.send("danmaku.send", { text });
+    setDanmakuText("");
   }
 
   async function startShare(): Promise<void> {
     if (creating) return;
     if (preset.requiresEntitlement && !entitlement.features.ultrahd) {
       toast("该档位为进阶能力，基础 1080p 永久免费", "warning");
+      return;
+    }
+    const code = customCode.trim();
+    if (code && !/^\d{6}$/.test(code)) {
+      toast("房间号需为 6 位数字，或留空自动生成", "warning");
       return;
     }
     if (!canCaptureScreen()) {
@@ -417,7 +447,11 @@ export function SenderPage() {
       const name = (err as Error).name;
       if (name === "NotAllowedError") toast("已取消共享或权限被拒绝", "warning");
       else toast(`共享失败：${(err as Error).message}`, "danger");
+      // 创建房间失败（如房间号被占用）时，把已采集的流也停掉，避免后台继续采集
+      streamRef.current?.getTracks().forEach((t) => t.stop());
+      streamRef.current = null;
       setSharing(false);
+      setAudioOn(false);
     } finally {
       setCreating(false);
     }
@@ -443,6 +477,7 @@ export function SenderPage() {
 
   function hangup(): void {
     stopShare();
+    setDanmakuFeed([]);
     if (recRef.current.recording) void recRef.current.stop();
     signalRef.current?.send("room.leave", { reason: "hangup" });
     roomRef.current = null;
@@ -595,6 +630,17 @@ export function SenderPage() {
                 <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="用于加入验证" />
               </label>
             )}
+            <label className="field">
+              自定义房间号（可选，6 位数字）
+              <input
+                type="text"
+                inputMode="numeric"
+                maxLength={6}
+                value={customCode}
+                onChange={(e) => setCustomCode(e.target.value.replace(/\D/g, ""))}
+                placeholder="留空自动生成，例如 888888"
+              />
+            </label>
             <button
               className="btn btn-primary btn-lg"
               disabled={creating || signalStatus === "closed"}
@@ -656,6 +702,32 @@ export function SenderPage() {
           <span className="tag success">
             帧率 <span className="num">{outStats.fps}</span> fps
           </span>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          弹幕
+          <span className={`tag ${danmakuOn ? "success" : "warning"}`}>{danmakuOn ? "已开启" : "已关闭"}</span>
+          <button className={`btn btn-sm ${danmakuOn ? "" : "btn-primary"}`} onClick={toggleDanmaku}>
+            {danmakuOn ? "关闭弹幕" : "开启弹幕"}
+          </button>
+        </div>
+        <DanmakuFeed items={danmakuFeed} />
+        <div className="row" style={{ marginTop: 8 }}>
+          <input
+            type="text"
+            value={danmakuText}
+            onChange={(e) => setDanmakuText(e.target.value)}
+            onKeyDown={(e) => e.key === "Enter" && sendDanmaku()}
+            placeholder={danmakuOn ? "发条弹幕，房间里所有人都能看到…" : "弹幕已关闭"}
+            disabled={!danmakuOn}
+            maxLength={200}
+            style={{ flex: 1 }}
+          />
+          <button className="btn btn-primary" disabled={!danmakuOn || !danmakuText.trim()} onClick={sendDanmaku}>
+            发送
+          </button>
         </div>
       </div>
 

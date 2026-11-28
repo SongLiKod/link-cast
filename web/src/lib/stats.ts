@@ -27,11 +27,11 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
   const report = await pc.getStats();
   let inbound: Record<string, unknown> | undefined;
   let pair: Record<string, unknown> | undefined;
-  let codec: Record<string, unknown> | undefined;
+  const codecMime = new Map<string, string>();
   report.forEach((s) => {
     if (s.type === "inbound-rtp" && s.kind === "video") inbound = s as unknown as Record<string, unknown>;
     if (s.type === "candidate-pair" && s.state === "succeeded") pair = s as unknown as Record<string, unknown>;
-    if (s.type === "codec" && inbound && s.id === inbound.codecId) codec = s as unknown as Record<string, unknown>;
+    if (s.type === "codec") codecMime.set(s.id, String((s as unknown as Record<string, unknown>).mimeType ?? ""));
   });
   if (!inbound) return null;
 
@@ -46,13 +46,16 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
   const received = Number(inbound.packetsReceived ?? 0);
   const lossPct = lost + received > 0 ? Math.round((lost / (lost + received)) * 1000) / 10 : 0;
   const rttMs = pair && typeof pair.currentRoundTripTime === "number" ? Math.round(pair.currentRoundTripTime * 1000) : 0;
+  // codecId 指向 codec 统计项；不同浏览器的 codec 条目可能出现在 inbound 之前，先建索引再查
+  const mime = codecMime.get(String(inbound.codecId ?? "")) ?? "";
+  const codec = mime.includes("/") ? (mime.split("/")[1] ?? "") : "";
 
   return {
     rttMs,
     lossPct,
     bitrateKbps,
     fps: Math.round(Number(inbound.framesPerSecond ?? 0)),
-    codec: String(codec?.mimeType ?? "").split("/")[1] ?? "unknown",
+    codec,
     candidatePairType: String((pair as Record<string, unknown> | undefined)?.candidatePairType ?? (pair as Record<string, unknown> | undefined)?.type ?? ""),
     bytesReceived: bytes,
     timestamp: now,
