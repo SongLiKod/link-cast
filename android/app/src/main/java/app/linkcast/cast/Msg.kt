@@ -1,4 +1,4 @@
-package app.linkcast.cast
+﻿package app.linkcast.cast
 
 import android.content.Context
 import android.os.Build
@@ -7,8 +7,8 @@ import org.json.JSONObject
 import java.util.UUID
 
 /**
- * 协议助手：信封与能力声明与 packages/protocol（§6）保持一致，
- * 服务端以 isPeer/isCapability 运行时校验，字段缺失会被拒收。
+ * 鍗忚鍔╂墜锛氫俊灏佷笌鑳藉姏澹版槑涓?packages/protocol锛埪?锛変繚鎸佷竴鑷达紝
+ * 鏈嶅姟绔互 isPeer/isCapability 杩愯鏃舵牎楠岋紝瀛楁缂哄け浼氳鎷掓敹銆?
  */
 object Msg {
     const val VERSION = 1
@@ -30,20 +30,20 @@ object Msg {
         .put("trust", "pending")
         .put("joinedAt", System.currentTimeMillis())
 
-    /** Android 发送端能力声明（FR-NATIVE-02 / FR-MODE-01 / FR-CTRL-01） */
+    /** Android 鍙戦€佺鑳藉姏澹版槑锛團R-NATIVE-02 / FR-MODE-01 / FR-CTRL-01锛?*/
     fun capability(deviceName: String, systemAudio: Boolean = false): JSONObject {
         val codec = JSONObject().put("codec", "H264").put("profile", "high").put("hw", true)
         return JSONObject()
             .put("platform", "android")
             .put("role", "sender")
             .put("deviceName", deviceName)
-            .put("version", "0.2.0")
-            .put("build", 3)
+            .put("version", "0.2.1")
+            .put("build", 4)
             .put(
                 "capture",
                 JSONObject()
                     .put("screen", true)
-                    // Android MediaProjection 只提供整屏采集，没有窗口/标签页粒度（平台能力，非未实现）
+                    // Android MediaProjection 鍙彁渚涙暣灞忛噰闆嗭紝娌℃湁绐楀彛/鏍囩椤电矑搴︼紙骞冲彴鑳藉姏锛岄潪鏈疄鐜帮級
                     .put("window", false)
                     .put("tab", false)
                     .put("audioSystem", systemAudio && Build.VERSION.SDK_INT >= 29)
@@ -56,7 +56,7 @@ object Msg {
             .put(
                 "control",
                 JSONObject()
-                    // 系统级注入已实现（无障碍服务），实际生效以后台服务开关为准，界面有明确提示
+                    // 绯荤粺绾ф敞鍏ュ凡瀹炵幇锛堟棤闅滅鏈嶅姟锛夛紝瀹為檯鐢熸晥浠ュ悗鍙版湇鍔″紑鍏充负鍑嗭紝鐣岄潰鏈夋槑纭彁绀?
                     .put("canReceiveInput", true)
                     .put("canSendInput", false)
                     .put("clipboard", false)
@@ -68,7 +68,7 @@ object Msg {
             .put("privacy", JSONObject().put("appBlacklist", false).put("notificationFilter", false))
     }
 
-    /** Android 观看端（加入房间）设备声明：role=receiver，不采集、不注入 */
+    /** Android 瑙傜湅绔紙鍔犲叆鎴块棿锛夎澶囧０鏄庯細role=receiver锛屼笉閲囬泦銆佷笉娉ㄥ叆 */
     fun viewerDevice(ctx: Context, deviceName: String): JSONObject = JSONObject()
         .put("deviceId", DeviceId.get(ctx))
         .put("deviceName", deviceName)
@@ -85,8 +85,8 @@ object Msg {
             .put("platform", "android")
             .put("role", "receiver")
             .put("deviceName", deviceName)
-            .put("version", "0.2.0")
-            .put("build", 3)
+            .put("version", "0.2.1")
+            .put("build", 4)
             .put(
                 "capture",
                 JSONObject()
@@ -115,7 +115,7 @@ object Msg {
     }
 }
 
-/** 设备标识持久化（§6.2） */
+/** 璁惧鏍囪瘑鎸佷箙鍖栵紙搂6.2锛?*/
 object DeviceId {
     fun get(ctx: Context): String {
         val prefs = ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
@@ -127,3 +127,4 @@ object DeviceId {
         return id
     }
 }
+
