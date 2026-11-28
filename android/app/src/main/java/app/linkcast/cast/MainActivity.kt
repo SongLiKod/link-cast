@@ -10,6 +10,7 @@ import android.media.projection.MediaProjectionManager
 import android.os.Build
 import android.os.Bundle
 import android.widget.Button
+import android.widget.CheckBox
 import android.widget.ImageView
 import android.widget.TextView
 import android.widget.Toast
@@ -31,6 +32,9 @@ import java.util.Locale
 class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private lateinit var etHost: TextView
+    private lateinit var etReceiver: TextView
+    private lateinit var cbSystemAudio: CheckBox
+    private lateinit var btnA11y: Button
     private lateinit var btnCreate: Button
     private lateinit var btnStop: Button
     private lateinit var tvSignal: TextView
@@ -58,8 +62,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             }
         }
 
-    private val notifLauncher =
-        registerForActivityResult(ActivityResultContracts.RequestPermission()) {
+    /** 一次性申请本次投屏所需权限，全部走完再拉起采集授权 */
+    private val permLauncher =
+        registerForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
             launchProjection()
         }
 
@@ -68,6 +73,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         setContentView(R.layout.activity_main)
 
         etHost = findViewById(R.id.etHost)
+        etReceiver = findViewById(R.id.etReceiver)
+        cbSystemAudio = findViewById(R.id.cbSystemAudio)
+        btnA11y = findViewById(R.id.btnA11y)
         btnCreate = findViewById(R.id.btnCreate)
         btnStop = findViewById(R.id.btnStop)
         tvSignal = findViewById(R.id.tvSignalStatus)
@@ -83,8 +91,20 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvLog = findViewById(R.id.tvLog)
 
         etHost.setText(prefs.getString("host", ""))
+        etReceiver.setText(prefs.getString("receiver", ""))
+        cbSystemAudio.isChecked = prefs.getBoolean("systemAudio", true)
+        if (!SystemAudioCapture.supported) {
+            cbSystemAudio.isChecked = false
+            cbSystemAudio.isEnabled = false
+            cbSystemAudio.text = "转发系统声音（需 Android 10+）"
+        }
+
         btnCreate.setOnClickListener { onCreateClicked() }
         btnStop.setOnClickListener { onStopClicked() }
+        btnA11y.setOnClickListener {
+            refreshA11yButton()
+            ControlInjector.openSettings(this)
+        }
 
         findViewById<Button>(R.id.btnCopyCode).setOnClickListener {
             copy("房间码", tvRoomCode.text.toString())
@@ -95,8 +115,17 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
         CastEngine.bindContext(this)
         if (CastEngine.isRunning()) {
+            // 进程存活但界面重建：恢复房间码/二维码，避免状态丢失
             btnCreate.isEnabled = false
             btnStop.isEnabled = true
+            val code = CastEngine.roomCode()
+            if (code.isNotEmpty()) {
+                val link = CastEngine.linkUrl()
+                tvRoomCode.text = code
+                tvLink.text = link
+                roomCard.visibility = android.view.View.VISIBLE
+                renderQr(link)
+            }
         }
     }
 
@@ -105,9 +134,19 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         CastEngine.listener = this
     }
 
+    override fun onResume() {
+        super.onResume()
+        refreshA11yButton()
+    }
+
     override fun onStop() {
         if (CastEngine.listener === this) CastEngine.listener = null
         super.onStop()
+    }
+
+    private fun refreshA11yButton() {
+        val on = ControlInjector.isServiceEnabled(this)
+        btnA11y.text = getString(if (on) R.string.a11y_on else R.string.a11y_off)
     }
 
     private fun hostInput(): String =
@@ -115,25 +154,39 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .removePrefix("http://").removePrefix("https://")
             .trimEnd('/')
 
+    private fun receiverInput(): String = etReceiver.text.toString().trim()
+
     private fun onCreateClicked() {
         val host = hostInput()
         if (host.isEmpty()) {
             Toast.makeText(this, "请先填写电脑局域网地址", Toast.LENGTH_SHORT).show()
             return
         }
-        prefs.edit().putString("host", host).apply()
+        prefs.edit()
+            .putString("host", host)
+            .putString("receiver", receiverInput())
+            .putBoolean("systemAudio", cbSystemAudio.isChecked)
+            .apply()
         if (CastEngine.isRunning()) {
             Toast.makeText(this, "已在投屏中", Toast.LENGTH_SHORT).show()
             return
         }
-        if (Build.VERSION.SDK_INT >= 33 &&
-            ContextCompat.checkSelfPermission(this, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
-        ) {
-            notifLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        } else {
-            launchProjection()
+
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
         }
+        if (Build.VERSION.SDK_INT <= 28 && !granted(Manifest.permission.WRITE_EXTERNAL_STORAGE)) {
+            needed += Manifest.permission.WRITE_EXTERNAL_STORAGE
+        }
+        if (cbSystemAudio.isChecked && !granted(Manifest.permission.RECORD_AUDIO)) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray()) else launchProjection()
     }
+
+    private fun granted(permission: String) =
+        ContextCompat.checkSelfPermission(this, permission) == PackageManager.PERMISSION_GRANTED
 
     private fun launchProjection() {
         val pm = getSystemService(Context.MEDIA_PROJECTION_SERVICE) as MediaProjectionManager
@@ -147,6 +200,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .putExtra("data", data)
             .putExtra("host", hostInput())
             .putExtra("deviceName", deviceName())
+            .putExtra("receiverUrl", receiverInput())
+            .putExtra("systemAudio", cbSystemAudio.isChecked)
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         btnCreate.isEnabled = false
         btnStop.isEnabled = true
@@ -244,11 +299,34 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     }
 
     override fun onCtrlRequest(fromId: String, fromName: String) {
+        refreshA11yButton()
+        if (!ControlInjector.isServiceEnabled(this)) {
+            AlertDialog.Builder(this)
+                .setTitle("观看端请求控制")
+                .setMessage(
+                    "「$fromName」请求控制本机。\n\n被控注入依赖无障碍服务，" +
+                        "请在系统设置 → 已安装的服务中开启「${getString(R.string.a11y_label)}」，" +
+                        "返回本页后让观看端重新请求。",
+                )
+                .setPositiveButton("去开启") { _, _ ->
+                    CastEngine.respondControl(fromId, false)
+                    ControlInjector.openSettings(this)
+                }
+                .setNegativeButton("拒绝") { _, _ -> CastEngine.respondControl(fromId, false) }
+                .setOnCancelListener { CastEngine.respondControl(fromId, false) }
+                .setCancelable(true)
+                .show()
+            return
+        }
         AlertDialog.Builder(this)
             .setTitle("观看端请求控制")
-            .setMessage("「$fromName」请求控制本机。v0.1 仅记录控制事件，系统级注入将在无障碍服务接入后开放。")
-            .setPositiveButton("允许并记录") { _, _ -> CastEngine.respondControl(fromId, true) }
+            .setMessage(
+                "「$fromName」请求控制本机。\n\n允许后，观看端的点击 / 拖拽 / 滚轮会注入到本机屏幕；" +
+                    "Esc→返回、Home→主页；其余按键与精确粘贴受系统限制不支持。",
+            )
+            .setPositiveButton("允许并注入") { _, _ -> CastEngine.respondControl(fromId, true) }
             .setNegativeButton("拒绝") { _, _ -> CastEngine.respondControl(fromId, false) }
+            .setOnCancelListener { CastEngine.respondControl(fromId, false) }
             .setCancelable(true)
             .show()
     }

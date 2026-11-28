@@ -38,7 +38,9 @@ import java.nio.ByteBuffer
  * 与 web/src 侧协议对称：
  *  - 发起方创建 offer 与三条数据通道 ctrl / file / meta（§6.6）
  *  - meta 通道每秒发 latency.sample（端到端延迟由接收页计算）
- *  - 文件通道对入站 meta 回 meta_ack(ok=false)（v0.1 不接收文件，明确告知而非静默挂起）
+ *  - 文件通道接收观看端发来的文件（meta→ack→分片→done，落盘到下载目录）
+ *  - ctrl 通道的控制帧交给 ControlInjector 注入（需无障碍服务已开启）
+ *  - wantSystemAudio 时改用自建 ADM，把 WebRTC 的麦克风 AudioRecord 换成回放捕获实例
  */
 object CastEngine {
 
@@ -63,9 +65,12 @@ object CastEngine {
     private var textureHelper: SurfaceTextureHelper? = null
     private var videoSource: VideoSource? = null
     private var videoTrack: VideoTrack? = null
+    private var audioSource: org.webrtc.AudioSource? = null
+    private var audioTrack: org.webrtc.AudioTrack? = null
     private var capturer: VideoCapturer? = null
     private var projection: MediaProjection? = null
     private var signaling: SignalingClient? = null
+    private val fileReceivers = mutableMapOf<String, FileReceiver>()
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -77,6 +82,9 @@ object CastEngine {
 
     private var hostIp = ""
     private var deviceName = "Android"
+    /** 接收页基址（留空则用 http://<电脑地址>:5173） */
+    private var receiverBase = ""
+    private var wantSystemAudio = false
     private var roomCode = ""
     private var roomQrToken = ""
     private var linkUrl = ""
@@ -91,24 +99,60 @@ object CastEngine {
     private val iceServers = mutableListOf<PeerConnection.IceServer>()
     private var statTick = 0L
 
+    /** 远端候选先于 answer 到达时暂存，setRemoteDescription 成功后补投（§5.6 双向 trickle） */
+    private val pendingIce = mutableMapOf<String, MutableList<IceCandidate>>()
+
+    /** P2P 失败→申请中继的去重：无 TURN 配置时只重建一次，避免无限重建循环 */
+    private val relayRequested = mutableSetOf<String>()
+    private var turnAvailable = false
+
+    /** 当前采集分辨率（横竖屏切换时驱动 changeCaptureFormat） */
+    private var captureW = 0
+    private var captureH = 0
+
     private fun log(line: String) {
         main.post { listener?.onLog(line) }
     }
 
+    /** 供 ControlInjector / SystemAudioCapture 等外部组件写运行日志 */
+    fun logPublic(line: String) = log(line)
+
     // ---------- 生命周期 ----------
 
     @Synchronized
-    fun start(ctx: Context, mp: MediaProjection, permIntent: Intent, host: String, name: String) {
+    fun start(
+        ctx: Context,
+        mp: MediaProjection,
+        permIntent: Intent,
+        host: String,
+        name: String,
+        receiverUrl: String = "",
+        systemAudio: Boolean = false,
+    ) {
         if (running) return
         running = true
         appCtx = ctx.applicationContext
         hostIp = host
         deviceName = name
+        receiverBase = receiverUrl.trim()
         projection = mp
         joinedOnce = false
         rejoinPending = false
         roomCode = ""
+        roomQrToken = ""
         linkUrl = ""
+
+        val micGranted = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
+            android.content.pm.PackageManager.PERMISSION_GRANTED
+        wantSystemAudio = systemAudio && SystemAudioCapture.supported && micGranted
+        if (systemAudio && !wantSystemAudio) {
+            log(
+                if (!SystemAudioCapture.supported) "系统声音需 Android 10 及以上，本次仅投画面"
+                else "未授予麦克风权限，系统声音未开启",
+            )
+        }
+        SystemAudioCapture.configure(mp, wantSystemAudio)
+
         // 必须在采集开始前注册（Android 14+ 要求）
         mp.registerCallback(projectionCallback, main)
         iceServers.clear()
@@ -126,15 +170,9 @@ object CastEngine {
 
         // 屏幕采集（整屏，FR-MODE-01）
         try {
-            val dm = ctx.resources.displayMetrics
-            var w = dm.widthPixels and 1.inv()
-            var h = dm.heightPixels and 1.inv()
-            val longSide = maxOf(w, h)
-            if (longSide > 1920) {
-                val scale = 1920f / longSide
-                w = (w * scale).toInt() and 1.inv()
-                h = (h * scale).toInt() and 1.inv()
-            }
+            val (w, h) = computeCaptureSize(ctx)
+            captureW = w
+            captureH = h
             textureHelper = SurfaceTextureHelper.create("CaptureThread", eglBase!!.eglBaseContext)
             videoSource = factory!!.createVideoSource(true)
             // 该 fork 的构造签名为 (采集授权 Intent, MediaProjection.Callback)
@@ -157,6 +195,7 @@ object CastEngine {
 
     private val projectionCallback = object : MediaProjection.Callback() {
         override fun onStop() {
+            if (!running) return // 主动停止流程已自行清理，避免重复 teardown
             log("系统停止了屏幕采集")
             stopInternal(leaveRoom = true, stopProjection = false)
             main.post { listener?.onRoomClosed("采集已停止") }
@@ -191,18 +230,67 @@ object CastEngine {
         videoTrack = null
         videoSource?.dispose()
         videoSource = null
+        audioTrack?.dispose()
+        audioTrack = null
+        audioSource?.dispose()
+        audioSource = null
         textureHelper?.dispose()
         textureHelper = null
+        fileReceivers.values.forEach { it.close() }
+        fileReceivers.clear()
         runCatching { signaling?.close() }
         signaling = null
         if (stopProjection) runCatching { projection?.stop() }
         projection = null
         runCatching { factory?.dispose() }
         factory = null
+        SystemAudioCapture.shutdown()
         runCatching { eglBase?.release() }
         eglBase = null
         roomCode = ""
+        roomQrToken = ""
         joinedOnce = false
+        pendingIce.clear()
+        relayRequested.clear()
+        turnAvailable = false
+        captureW = 0
+        captureH = 0
+        wantSystemAudio = false
+    }
+
+    /** 采集分辨率：取当前显示尺寸，长边封顶 1920（1080p 免费档，§6.3） */
+    private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
+        val dm = ctx.resources.displayMetrics
+        var w = dm.widthPixels and 1.inv()
+        var h = dm.heightPixels and 1.inv()
+        val longSide = maxOf(w, h)
+        if (longSide > 1920) {
+            val scale = 1920f / longSide
+            w = (w * scale).toInt() and 1.inv()
+            h = (h * scale).toInt() and 1.inv()
+        }
+        if (w <= 0) w = 720
+        if (h <= 0) h = 1280
+        return w to h
+    }
+
+    /**
+     * 横竖屏/分屏导致显示尺寸变化时调整采集格式（§7.3.2 旋转、§9.3 A-05）。
+     * 每秒随统计 tick 检查一次，避免依赖配置回调在后台进程的可达性。
+     */
+    private fun checkCaptureSize() {
+        val ctx = appCtx ?: return
+        if (!running || capturer == null) return
+        val (w, h) = computeCaptureSize(ctx)
+        if (w == captureW && h == captureH) return
+        captureW = w
+        captureH = h
+        try {
+            capturer?.changeCaptureFormat(w, h, 30)
+            log("屏幕方向变化，采集分辨率调整为 ${w}x${h}")
+        } catch (e: Exception) {
+            log("采集分辨率调整失败: ${e.message}")
+        }
     }
 
     private fun initFactory(ctx: Context) {
@@ -217,10 +305,19 @@ object CastEngine {
         eglBase = EglBase.create()
         val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, true)
         val decoder = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
-        factory = PeerConnectionFactory.builder()
+        val builder = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoder)
             .setVideoDecoderFactory(decoder)
-            .createPeerConnectionFactory()
+        if (wantSystemAudio) {
+            // 自建 ADM：在录音线程进读循环前把麦克风 AudioRecord 换成回放捕获实例
+            builder.setAudioDeviceModule(SystemAudioCapture.createDeviceModule(ctx))
+        }
+        factory = builder.createPeerConnectionFactory()
+        if (wantSystemAudio) {
+            audioSource = factory!!.createAudioSource(MediaConstraints())
+            audioTrack = factory!!.createAudioTrack("audio", audioSource)
+            audioTrack!!.setEnabled(true)
+        }
     }
 
     // ---------- 信令 ----------
@@ -234,19 +331,43 @@ object CastEngine {
             { status ->
                 main.post {
                     listener?.onSignalStatus(status)
-                    if (status == "open" && roomCode.isNotEmpty()) {
+                    if (status != "open" || !running) return@post
+                    if (roomCode.isNotEmpty() && roomQrToken.isNotEmpty()) {
                         // 断线后重入同一房间（qrToken 定位，§6.5）
                         rejoinPending = true
                         signaling?.send(
                             "room.join",
-                            JSONObject().put("kind", "qr").put("qrToken", roomQrToken).put("device", Msg.device(appCtx!!, deviceName)),
+                            JSONObject()
+                                .put("kind", "qr")
+                                .put("qrToken", roomQrToken)
+                                .put("device", deviceMsg(appCtx ?: return@post)),
                         )
                         log("信令重连成功，正在重新加入房间…")
+                    } else {
+                        // 首次连接：创建房间（§6.3），房间码与二维码由 room.state 下发
+                        createRoom()
                     }
                 }
             },
         )
         signaling?.connect()
+    }
+
+    private fun deviceMsg(ctx: Context) = Msg.device(ctx, deviceName, wantSystemAudio)
+
+    /** 接收页链接：允许自定义基址，留空时回落到 http://<电脑地址>:5173 */
+    private fun receiverLink(code: String): String {
+        val base = receiverBase.trimEnd('/', '#').ifBlank { "http://$hostIp:5173" }
+        return "$base/#/join?code=$code"
+    }
+
+    private fun createRoom() {
+        val ctx = appCtx ?: return
+        signaling?.send(
+            "room.create",
+            JSONObject().put("mode", "open").put("device", deviceMsg(ctx)),
+        )
+        log("已请求创建房间…")
     }
 
     private var appCtx: Context? = null
@@ -257,19 +378,23 @@ object CastEngine {
                 val room = payload.optJSONObject("room") ?: return
                 appCtx?.let { ctx ->
                     if (!running) return
-                    if (roomCode.isEmpty()) {
-                        roomCode = room.optString("roomCode")
-                        roomQrToken = room.optString("qrToken")
-                        linkUrl = "http://$hostIp:5173/#/join?code=$roomCode"
+                    val code = room.optString("roomCode")
+                    val token = room.optString("qrToken")
+                    if (token.isNotEmpty()) roomQrToken = token
+                    if (code.isNotEmpty() && code != roomCode) {
+                        // 首次创建或断线后重建房间：刷新房间码/二维码
+                        roomCode = code
+                        linkUrl = receiverLink(roomCode)
                         main.post { listener?.onRoomReady(roomCode, linkUrl) }
                         log("房间已创建：$roomCode")
                     }
                     // 同步观看端集合
                     val peers = room.optJSONArray("peers") ?: JSONArray_NULL
                     val remote = mutableMapOf<String, JSONObject>()
+                    val selfId = DeviceId.get(ctx)
                     for (i in 0 until peers.length()) {
                         val p = peers.optJSONObject(i) ?: continue
-                        if (p.optString("deviceId") != Msg.device(ctx, deviceName).optString("deviceId")) {
+                        if (p.optString("deviceId") != selfId) {
                             remote[p.optString("deviceId")] = p
                         }
                     }
@@ -310,21 +435,32 @@ object CastEngine {
                 val from = payload.optString("from")
                 val sdp = payload.optString("sdp")
                 val pc = pcs[from] ?: return
-                pc.setRemoteDescription(descObserver("setRemote(answer)"), SessionDescription(SessionDescription.Type.ANSWER, sdp))
+                pc.setRemoteDescription(
+                    object : SdpObserver {
+                        override fun onSetSuccess() = flushPendingIce(from, pc)
+                        override fun onSetFailure(error: String?) = log("setRemote(answer) 失败: $error")
+                        override fun onCreateSuccess(p0: SessionDescription?) {}
+                        override fun onCreateFailure(p0: String?) {}
+                    },
+                    SessionDescription(SessionDescription.Type.ANSWER, sdp),
+                )
             }
 
             "rtc.candidate" -> {
                 val from = payload.optString("from")
                 val pc = pcs[from] ?: return
                 val cand = payload.optString("candidate")
-                if (cand.isNotEmpty()) {
-                    pc.addIceCandidate(
-                        IceCandidate(
-                            payload.optString("sdpMid", "0"),
-                            payload.optInt("sdpMLineIndex", 0),
-                            cand,
-                        ),
-                    )
+                if (cand.isEmpty()) return
+                val ice = IceCandidate(
+                    payload.optString("sdpMid", "0"),
+                    payload.optInt("sdpMLineIndex", 0),
+                    cand,
+                )
+                // answer 尚未就绪时先入队，避免 addIceCandidate 被丢弃
+                if (pc.remoteDescription != null) {
+                    pc.addIceCandidate(ice)
+                } else {
+                    pendingIce.getOrPut(from) { mutableListOf() }.add(ice)
                 }
             }
 
@@ -339,6 +475,8 @@ object CastEngine {
             "relay.assign" -> {
                 val turnUrl = payload.optString("turnUrl")
                 if (turnUrl.isNotEmpty()) {
+                    turnAvailable = true
+                    relayRequested.clear()
                     iceServers.clear()
                     iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
                     iceServers.add(
@@ -359,10 +497,32 @@ object CastEngine {
                 main.post { listener?.onCtrlRequest(from, peerName) }
             }
 
+            "room.ended" -> {
+                val reason = payload.optString("reason", "ended")
+                log("房间已结束：$reason")
+                stopInternal(leaveRoom = false, stopProjection = true)
+                main.post { listener?.onRoomClosed(reason) }
+            }
+
+            "room.kicked" -> {
+                val reason = payload.optString("reason", "kicked")
+                log("已被移出房间：$reason")
+                stopInternal(leaveRoom = false, stopProjection = true)
+                main.post { listener?.onRoomClosed(reason) }
+            }
+
             "error" -> {
                 val code = payload.optInt("code")
                 val msg = payload.optString("message")
                 log("服务端错误 $code: $msg")
+                // 断线重入失败（房间已被回收）→ 重建房间，避免界面停留在失效房间码
+                if (rejoinPending && (code == 4001 || code == 4002 || code == 4006)) {
+                    rejoinPending = false
+                    roomCode = ""
+                    roomQrToken = ""
+                    createRoom()
+                    log("原房间已失效，正在重新创建…")
+                }
             }
 
             "pong", "stats.ack", "entitlement.update" -> Unit
@@ -381,7 +541,17 @@ object CastEngine {
             if (grant) "ctrl.grant" else "ctrl.revoke",
             JSONObject().put("to", fromId).put("scope", "input"),
         )
-        log(if (grant) "已授予控制权限（v0.1 仅记录事件）" else "已拒绝控制请求")
+        if (grant) {
+            // 授予后接收端会重新挂载控制捕获、seq 从 1 重新计数
+            ControlInjector.resetSession()
+            val a11y = appCtx?.let { ControlInjector.isServiceEnabled(it) } ?: false
+            log(
+                if (a11y) "已授予 $fromId 控制权限，点击/拖拽/滚轮将注入本机屏幕"
+                else "已授予 $fromId 控制权限，但无障碍服务未开启，事件不会被注入",
+            )
+        } else {
+            log("已拒绝控制请求")
+        }
     }
 
     // ---------- WebRTC 会话（每观看端一个 PeerConnection） ----------
@@ -413,6 +583,8 @@ object CastEngine {
         }
 
         pc.addTrack(track, listOf(STREAM_ID))
+        // 系统声音：与画面同流，接收页 <video> 同时拿到 audio 轨
+        audioTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
 
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
@@ -440,7 +612,16 @@ object CastEngine {
     private fun closePc(peerId: String) {
         pcs.remove(peerId)?.let { runCatching { it.close() } }
         channels.remove(peerId)?.values?.forEach { runCatching { it.close() } }
+        fileReceivers.remove(peerId)?.close()
         lastBytes.remove(peerId)
+        pendingIce.remove(peerId)
+    }
+
+    /** answer 就绪后补投此前缓存的远端候选 */
+    private fun flushPendingIce(peerId: String, pc: PeerConnection) {
+        val queued = pendingIce.remove(peerId) ?: return
+        for (c in queued) pc.addIceCandidate(c)
+        if (queued.isNotEmpty()) log("[$peerId] 已补投 ${queued.size} 条远端候选")
     }
 
     private fun pcObserver(peerId: String): PeerConnection.Observer =
@@ -458,13 +639,25 @@ object CastEngine {
 
             override fun onConnectionChange(newState: PeerConnection.PeerConnectionState) {
                 log("[$peerId] 连接状态 $newState")
-                if (newState == PeerConnection.PeerConnectionState.FAILED) {
-                    signaling?.send("relay.assign", JSONObject())
-                    // 会话地图为主线程约束：切回主线程重建
-                    main.post {
-                        if (!running || !pcs.containsKey(peerId)) return@post
-                        closePc(peerId)
-                        createPcAndOffer(peerId)
+                // 会话地图为主线程约束：统一切回主线程处理
+                main.post {
+                    when (newState) {
+                        PeerConnection.PeerConnectionState.CONNECTED -> relayRequested.remove(peerId)
+
+                        PeerConnection.PeerConnectionState.FAILED -> {
+                            if (!running || !pcs.containsKey(peerId)) return@post
+                            if (!turnAvailable && relayRequested.contains(peerId)) {
+                                // 未配置 TURN 时只重建一次，避免 P2P 持续失败导致无限重建
+                                log("[$peerId] 打洞失败且未配置跨网中继，已停止自动重建")
+                                return@post
+                            }
+                            relayRequested.add(peerId)
+                            signaling?.send("relay.assign", JSONObject())
+                            closePc(peerId)
+                            createPcAndOffer(peerId)
+                        }
+
+                        else -> Unit
                     }
                 }
             }
@@ -493,34 +686,37 @@ object CastEngine {
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {
+                if (label == "file") {
+                    val rx = fileReceiver(peerId) ?: return
+                    if (buffer.binary) {
+                        rx.onBinary(buffer.data)
+                    } else {
+                        val bytes = ByteArray(buffer.data.remaining())
+                        buffer.data.get(bytes)
+                        rx.onText(String(bytes))
+                    }
+                    return
+                }
                 if (buffer.binary) return
                 val bytes = ByteArray(buffer.data.remaining())
                 buffer.data.get(bytes)
                 val text = String(bytes)
-                when (label) {
-                    "ctrl" -> log("[$peerId] 控制事件：$text（v0.1 记录不注入）")
-                    "file" -> handleFileFrame(ch, text)
-                    else -> Unit
-                }
+                if (label == "ctrl") ControlInjector.onFrame(text)
             }
         })
     }
 
-    private fun handleFileFrame(ch: DataChannel, text: String) {
-        try {
-            val f = JSONObject(text)
-            if (f.optString("ch") == "file" && f.optString("t") == "meta") {
-                val ack = JSONObject()
-                    .put("ch", "file")
-                    .put("t", "meta_ack")
-                    .put("fileId", f.optString("fileId"))
-                    .put("ok", false)
-                    .put("reason", "Android v0.1 暂不支持接收文件")
-                sendOn(ch, ack.toString())
-                log("收到文件请求，已明确拒绝（v0.1 边界）")
-            }
-        } catch (_: Exception) {
-        }
+    /** 每个观看端一个接收器：回执要发回它自己的 file 通道 */
+    private fun fileReceiver(peerId: String): FileReceiver? {
+        fileReceivers[peerId]?.let { return it }
+        val ctx = appCtx ?: return null
+        val created = FileReceiver(
+            ctx,
+            { text -> channels[peerId]?.get("file")?.let { sendOn(it, text) } },
+            { line -> log("[$peerId] $line") },
+        )
+        fileReceivers[peerId] = created
+        return created
     }
 
     private fun sendOn(ch: DataChannel, text: String) {
@@ -529,17 +725,11 @@ object CastEngine {
         ch.send(DataChannel.Buffer(buf, false))
     }
 
-    private fun descObserver(tag: String): SdpObserver = object : SdpObserver {
-        override fun onSetSuccess() {}
-        override fun onSetFailure(error: String?) = log("$tag set失败: $error")
-        override fun onCreateSuccess(p0: SessionDescription?) {}
-        override fun onCreateFailure(p0: String?) {}
-    }
-
     // ---------- 统计与延迟采样（每 1s） ----------
 
     fun onTick() {
         if (!running) return
+        checkCaptureSize()
         statTick = System.currentTimeMillis()
         // meta 通道发延迟采样（接收页计算端到端延迟）
         val sample = JSONObject().put("ch", "meta").put("t", "latency.sample").put("captureTs", System.currentTimeMillis()).toString()
@@ -616,4 +806,5 @@ object CastEngine {
 
     fun isRunning(): Boolean = running
     fun roomCode(): String = roomCode
+    fun linkUrl(): String = linkUrl
 }

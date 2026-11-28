@@ -40,6 +40,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [password, setPassword] = useState("");
   const [joining, setJoining] = useState(false);
   const [hasVideo, setHasVideo] = useState(false);
+  const [hasAudio, setHasAudio] = useState(false);
   const [connState, setConnState] = useState<{ state: string; conn: "p2p" | "turn" | "none" }>({ state: "idle", conn: "none" });
   const [sample, setSample] = useState<StatsSample | null>(null);
   const [latencyMs, setLatencyMs] = useState(0);
@@ -63,6 +64,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const recRef = useRef(new StreamRecorder());
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   const remoteIdRef = useRef<string | null>(null);
+  const mutedRef = useRef(true);
 
   const roomPeers = room?.peers ?? [];
   const others = roomPeers.filter((p) => p.deviceId !== selfId);
@@ -252,8 +254,14 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         if (c) sig.send("rtc.candidate", { to: peerId, candidate: c.candidate, sdpMid: c.sdpMid, sdpMLineIndex: c.sdpMLineIndex });
       },
       onRemoteStream: (stream) => {
-        if (videoRef.current) videoRef.current.srcObject = stream;
+        if (videoRef.current) {
+          // 先按当前静音态再挂流：autoPlay 在 srcObject 赋值时立即求值，
+          // 带声自动播放会被浏览器策略拦下，导致画面停在首帧
+          videoRef.current.muted = mutedRef.current;
+          videoRef.current.srcObject = stream;
+        }
         setHasVideo(true);
+        setHasAudio(stream.getAudioTracks().length > 0);
         setConnState((prev) => ({ ...prev, state: "connected" }));
       },
       onConnectionState: (state, ice) => {
@@ -365,8 +373,14 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }, [ctrlGranted, hasVideo]);
 
   useEffect(() => {
+    mutedRef.current = muted;
     if (videoRef.current) videoRef.current.muted = muted;
   }, [muted, hasVideo]);
+
+  useEffect(() => {
+    // 画面断开时同步清掉"有系统声音"提示，避免重连后残留
+    if (!hasVideo) setHasAudio(false);
+  }, [hasVideo]);
 
   // ---- 录制 / 截图 / 文件 ----
 
@@ -497,6 +511,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           观看 {room ? `房间 ${room.roomCode}` : ""}
           <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
           <span className="spacer" />
+          {hasAudio && (
+            <span className={`tag ${muted ? "warning" : "success"}`}>
+              {muted ? "有系统声音 · 点静音按钮开启" : "🔊 系统声音播放中"}
+            </span>
+          )}
           <button className="btn btn-sm" onClick={() => setMuted(!muted)}>
             {muted ? "🔇 取消静音" : "🔊 静音"}
           </button>

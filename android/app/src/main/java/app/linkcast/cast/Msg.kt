@@ -1,6 +1,7 @@
 package app.linkcast.cast
 
 import android.content.Context
+import android.os.Build
 import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
@@ -19,32 +20,33 @@ object Msg {
         .put("type", type)
         .put("payload", payload)
 
-    fun device(ctx: Context, deviceName: String): JSONObject = JSONObject()
+    fun device(ctx: Context, deviceName: String, systemAudio: Boolean = false): JSONObject = JSONObject()
         .put("deviceId", DeviceId.get(ctx))
         .put("deviceName", deviceName)
         .put("platform", "android")
         .put("role", "sender")
-        .put("caps", capability(deviceName))
+        .put("caps", capability(deviceName, systemAudio))
         .put("conn", "none")
         .put("trust", "pending")
         .put("joinedAt", System.currentTimeMillis())
 
-    /** Android 发送端能力声明（FR-NATIVE-02 / FR-MODE-01） */
-    fun capability(deviceName: String): JSONObject {
+    /** Android 发送端能力声明（FR-NATIVE-02 / FR-MODE-01 / FR-CTRL-01） */
+    fun capability(deviceName: String, systemAudio: Boolean = false): JSONObject {
         val codec = JSONObject().put("codec", "H264").put("profile", "high").put("hw", true)
         return JSONObject()
             .put("platform", "android")
             .put("role", "sender")
             .put("deviceName", deviceName)
-            .put("version", "0.1.0")
-            .put("build", 1)
+            .put("version", "0.2.0")
+            .put("build", 3)
             .put(
                 "capture",
                 JSONObject()
                     .put("screen", true)
+                    // Android MediaProjection 只提供整屏采集，没有窗口/标签页粒度（平台能力，非未实现）
                     .put("window", false)
                     .put("tab", false)
-                    .put("audioSystem", false) // v0.1 不含系统声音（见 README 边界）
+                    .put("audioSystem", systemAudio && Build.VERSION.SDK_INT >= 29)
                     .put("audioMic", false)
                     .put("maxFps", JSONArray(listOf(30, 60)))
                     .put("maxRes", JSONObject().put("w", 1080).put("h", 2400)),
@@ -54,7 +56,8 @@ object Msg {
             .put(
                 "control",
                 JSONObject()
-                    .put("canReceiveInput", false) // 系统级注入需无障碍服务，v0.1 仅记录事件
+                    // 系统级注入已实现（无障碍服务），实际生效以后台服务开关为准，界面有明确提示
+                    .put("canReceiveInput", true)
                     .put("canSendInput", false)
                     .put("clipboard", false)
                     .put("fileDrag", false)

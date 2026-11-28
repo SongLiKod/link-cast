@@ -10,4 +10,11 @@
     <string name="room_code_label">6 位房间码（电脑浏览器打开接收页输入）</string>
     <string name="status_idle">未投屏</string>
     <string name="privacy_notice">将开始录制/投射本机屏幕，仅在你停止投屏时结束；画面点对点加密，不经服务器存储。</string>
+
+    <string name="receiver_page_label">接收页地址（可选，默认 http://电脑地址:5173）</string>
+    <string name="system_audio_label">转发系统声音（Android 10+，需麦克风权限）</string>
+    <string name="a11y_label">被控注入（无障碍服务）</string>
+    <string name="a11y_off">未开启 · 点此开启</string>
+    <string name="a11y_on">已开启</string>
+    <string name="a11y_description">LinkCast 被控注入：仅在你主动授予观看端控制权限后，把观看端回传的点击/滑动/滚动事件注入到本机屏幕，并对少数按键执行返回/主页等全局动作。不读取、不上传任何屏幕内容，服务仅在投屏期间被调用。</string>
 </resources>

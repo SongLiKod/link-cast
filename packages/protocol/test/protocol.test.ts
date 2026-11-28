@@ -11,6 +11,7 @@ import {
   acceptControlSeq,
   encodeFileChunk,
   decodeFileChunk,
+  FILE_CHUNK_SIZE,
   QUALITY_PRESETS,
   PROTOCOL_VERSION,
 } from "../src/index.ts";
@@ -110,4 +111,32 @@ test("文件分片：空 payload 与边界尺寸", () => {
   const decoded = decodeFileChunk(buf);
   assert.ok(decoded);
   assert.equal(decoded.data.byteLength, 0);
+});
+
+test("文件分片整帧不超过 SCTP a=max-message-size(65536)", () => {
+  // WebRTC DataChannel 单条消息上限 65536B；帧头超限会让 >64KB 的文件
+  // 在真实通道上报 "Message too large"，而 mock 传输的用例测不出来。
+  const longId = "f_" + "0".repeat(40);
+  const idLen = new TextEncoder().encode(longId).length;
+  const header = 1 + 2 + idLen + 4;
+  assert.ok(FILE_CHUNK_SIZE + header <= 65536, `整帧 ${FILE_CHUNK_SIZE + header}B > 65536B`);
+  const buf = encodeFileChunk(longId, 0xffffffff, new Uint8Array(FILE_CHUNK_SIZE));
+  assert.equal(buf.byteLength, FILE_CHUNK_SIZE + header);
+  assert.ok(buf.byteLength <= 65536);
+});
+
+test("文件分片字节布局与 Android FileReceiver.onBinary 逐字段一致", () => {
+  // 布局：[u8 type][u16 idLen][id][u32 index][payload]，多字节字段均为大端（DataView 默认）
+  const id = "f_abc";
+  const data = new Uint8Array([9, 8, 7]);
+  const buf = encodeFileChunk(id, 0x01020304, data);
+  const view = new DataView(buf);
+  const bytes = new Uint8Array(buf);
+  const idBytes = new TextEncoder().encode(id);
+  assert.equal(view.getUint8(0), 1);
+  assert.equal(view.getUint16(1), idBytes.length);
+  assert.deepEqual([...bytes.subarray(3, 3 + idBytes.length)], [...idBytes]);
+  const idxOff = 3 + idBytes.length;
+  assert.equal(view.getUint32(idxOff), 0x01020304);
+  assert.deepEqual([...bytes.subarray(idxOff + 4)], [...data]);
 });

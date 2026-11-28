@@ -569,6 +569,13 @@ desktop/src/ui/           # 前端 UI（复用 packages/theme 与共享组件）
 - **投屏时自身 UI**：常驻通知显示连接状态、停止按钮、录制状态；**通知隔离**可屏蔽其他 App 通知上屏。**[需求]**
 - **USB 有线模式**：ADB over USB 通道作为低延迟备选，`ConnectService` 自动优先级高于 Wi-Fi。**[需求]**
 
+> **v0.2.0 实现说明**：音频在 Android 10+ 走 `AudioPlaybackCapture`；因 `stream-webrtc-android` 未提供注入点，
+> 实现为在 `AudioRecordThread` 进读循环前替换其 `AudioRecord`（`SystemAudioCapture.kt`）。
+> Android 9 及以下、未授麦克风权限或换流失败时**不回退麦克风**（能力声明 `capture.audioMic=false`），
+> 改推静音并在日志与界面明示 —— 避免未经允许采集环境声。
+> 被控采用 `AccessibilityService`（`dispatchGesture` + `performGlobalAction`），不依赖 ADB；窗口/标签页采集
+> `MediaProjection` 不提供，能力恒为 `window=false, tab=false`。
+
 ### 7.4 iOS 端（`link-cast/ios`）
 
 #### 7.4.1 角色 **[需求]**

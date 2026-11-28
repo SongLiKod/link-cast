@@ -11,8 +11,9 @@
 ```
 link-cast/
 ├── packages/protocol/     协议层（唯一事实源）：信令消息、能力声明、数据通道帧
-├── signaling-server/     信令与房间服务（Node + WebSocket，内存态）
+├── signaling-server/      信令与房间服务（Node + WebSocket，内存态）
 ├── web/                   Web 端：发送页 + 接收页（Vite + React + TypeScript）
+├── android/               Android 发送端：Kotlin + WebRTC + MediaProjection（v0.2.0）
 ├── docs/                  PRD、开发文档
 └── .github/workflows/     CI（typecheck / test / build）
 ```
@@ -37,10 +38,20 @@ npm run dev:web      # Web 端   → http://127.0.0.1:5173
 
 ```bash
 npm run typecheck    # 全工作区 TypeScript 检查
-npm test             # 协议/信令/传输 共 32 个测试
+npm test             # 协议/信令/传输 共 36 个测试
 npm run build        # Web 生产构建（dist/）
 npm run dev:server    # 信令服务（tsx watch 热重载）
 ```
+
+### Android 发送端（`android/`）
+
+```bash
+# 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
+gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/apk/debug/
+gradle -p android assembleRelease   # 发布包（v0.2.0 沿用 debug 签名，可直接安装）
+```
+
+联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.2.0.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。接收页地址默认 `http://<电脑地址>:5173`，可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
 
 服务端环境变量（`signaling-server`）：
 
@@ -65,8 +76,8 @@ Web 端可用 `VITE_SIGNALING_URL=ws://host:8787` 指定信令地址（默认取
 | FR-MODE-01/02 | 整屏/窗口/标签页投屏（浏览器采集） | ✅ |
 | FR-AV-01/02/07 | 画质档位（720p/1080p 免费、4K/120 进阶）、码率帧率、延迟/码率/帧率实时显示 | ✅ |
 | FR-AV-04/05/06 | 系统声音转发、静音、等比/铺满/原始比例适配 | ✅ |
-| FR-CTRL-01/05 | 控制通道（请求/授权/收回、seq 防重放）、iOS 类能力边界标注（Web 端页面级注入演示） | ✅（系统级注入待原生端） |
-| FR-CTRL-03 | 文件互传（64KB 分片、sha256 校验、进度、背压） | ✅ |
+| FR-CTRL-01/05 | 控制通道（请求/授权/收回、seq 防重放）、iOS 类能力边界标注 | ✅（Web 端页面级注入；Android 端系统级注入见 FR-NATIVE-03） |
+| FR-CTRL-03 | 文件互传（分片、sha256 校验、进度、背压） | ✅（Web↔Web、Web→Android 均可） |
 | FR-REC-01/02/03 | 本地录制（webm 含音频）、PNG 截图、时长与大小显示 | ✅ |
 | FR-MULTI-04 | 设备列表（在线、角色、控制能力、连接方式） | ✅ |
 | FR-SEC-02/03 | SRTP/DTLS 加密、房间有效期/密码/审批、连接与断开日志 | ✅ |
@@ -74,8 +85,11 @@ Web 端可用 `VITE_SIGNALING_URL=ws://host:8787` 指定信令地址（默认取
 | FR-WEB-03/04 | 手机网页引导安装 App、电视能力探测提示 | ✅ 文案级 |
 | NFR-USAB-01/02 | 三步连接引导、一键诊断（信令/采集/连接/延迟） | ✅ |
 | — | 设计规范落地：浅/深色主题、语义色、字体层级、长辈模式、纯黑画布 | ✅ |
+| FR-NATIVE-02 | **Android 发送端**（`android/`）：MediaProjection 整屏采集 + 硬编、前台服务常驻、房间码/二维码分享、断线重连与重入房、控制请求授权、实时码率/帧率/RTT | ✅ v0.2.0 |
+| FR-AV-05 | Android 横竖屏/分屏切换自适应采集分辨率 | ✅ v0.1.1 |
 | FR-DC-01/07 | mDNS/SSDP 局域网发现、USB 有线 | ⬜ 待原生端 |
-| FR-NATIVE-* | 桌面 / Android / iOS / TV 客户端 | ⬜ 待原生端 |
+| FR-NATIVE-* | 桌面 / iOS / TV 客户端 | ⬜ 待原生端 |
+| FR-NATIVE-03 | Android 被控（无障碍服务注入）、系统声音转发、文件接收 | ✅ v0.2.0（能力边界见下） |
 | FR-MULTI-02/03 | 多路同屏布局、会议模式 | ⬜ 协议已预留（maxPeers/审批） |
 
 ## 关键设计约束
@@ -93,12 +107,32 @@ Web 端可用 `VITE_SIGNALING_URL=ws://host:8787` 指定信令地址（默认取
 - 未配置 `TURN_URL` 时跨网中继不可用（返回 5001），局域网直连不受影响。
 - 录制输出 webm（浏览器限制），原生端提供 MP4/MKV。
 
+**Android 端 v0.2.0 能力边界（能力声明与界面均明示）：**
+
+- **系统声音转发**：已接入 `AudioPlaybackCapture`（Android 10+，勾选"转发系统声音"并授予麦克风权限）。
+  库未提供注入点，实现是在录音线程进读循环前把 WebRTC 自建的麦克风 `AudioRecord` 换成回放捕获实例
+  （见 `SystemAudioCapture.kt` 注释）；换流失败则保持静音，不会把麦克风内容推给对端。
+  `capture.audioSystem` 按「勾选 && Android 10+ && 已授权」求值，建房时一次性下发。
+- **被控注入**：需在系统设置手动开启无障碍服务（首页"被控注入"按钮直达）。
+  - 点击 / 拖拽 / 滚轮 → `dispatchGesture` 注入；拖拽为「抬起后一次性回放」，有 ≤800ms 延迟
+  - `Esc` → 返回、`Home` → 主页（`performGlobalAction`）
+  - **其余按键不支持**：Android 不向第三方开放全局按键注入（需 `INJECT_EVENTS` 系统签名权限），收到即记录日志
+  - **粘贴** → 对焦点可编辑节点 `ACTION_SET_TEXT`（追加到末尾，精确落点需输入法），焦点不在输入框则记录失败
+  - 无障碍服务未开启时不授权控制请求，对话框提供"去开启"入口；能力在建房时一次性下发，中途开启需下次会话生效
+- **文件接收**：`meta → meta_ack(ok) → 分片 → done`，校验分片数/大小/sha256 后写入「下载」
+  （Android 10+ 走 MediaStore；更老版本回退公共目录 / 应用私有目录），任一环节失败都回 `abort`，不静默挂起。
+  单文件上限 2GB；分片 `FILE_CHUNK_SIZE = 64KB − 512B`（给二进制帧头留余量，整帧 ≤ SCTP `max-message-size` 65536）。
+- **仅整屏采集**（`screen=true, window=false, tab=false`）：`MediaProjection` 不提供窗口/标签页粒度，
+  属平台能力而非未实现；采集长边封顶 1920。
+- **接收页链接可配置**：首页新增可选输入框，留空时仍为 `http://<电脑地址>:5173`（`npm run dev:web` 默认端口），
+  换端口/换域名时直接填基址即可，6 位房间码入口不受影响。
+
 ## 测试
 
 ```bash
 npm test
 ```
 
-- `packages/protocol`：信封校验、能力协商、控制序号、文件分片编解码、免费档约束（10 项）
-- `signaling-server`：创建/加入/审批/密码/踢除/限流/RTC 转发/中继签发/健康检查（16 项，真实 WebSocket）
+- `packages/protocol`：信封校验、能力协商、控制序号、文件分片编解码与帧尺寸上限、免费档约束（12 项）
+- `signaling-server`：创建/加入/审批/密码/踢除/限流/RTC 转发/中继签发/健康检查/Android 契约（18 项，真实 WebSocket）
 - `web`：文件传输往返与进度、控制收件箱防重放（6 项）

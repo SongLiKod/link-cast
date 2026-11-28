@@ -51,6 +51,8 @@ class ScreenShareService : Service() {
             else intent?.getParcelableExtra("data")
         val host = intent?.getStringExtra("host") ?: ""
         val name = intent?.getStringExtra("deviceName") ?: "Android 手机"
+        val receiverUrl = intent?.getStringExtra("receiverUrl") ?: ""
+        val systemAudio = intent?.getBooleanExtra("systemAudio", false) ?: false
 
         if (resultCode != Activity.RESULT_OK || data == null || host.isEmpty()) {
             CastEngine.listener?.onLog("服务参数缺失，停止")
@@ -71,7 +73,7 @@ class ScreenShareService : Service() {
             }
         }, Handler(Looper.getMainLooper()))
 
-        CastEngine.start(applicationContext, projection, data, host, name)
+        CastEngine.start(applicationContext, projection, data, host, name, receiverUrl, systemAudio)
         return START_NOT_STICKY
     }
 

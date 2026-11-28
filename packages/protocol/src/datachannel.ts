@@ -4,8 +4,13 @@
  */
 
 export const CONTROL_DEFAULT_SCOPE = "input" as const;
-/** 文件分片默认大小（§6.6） */
-export const FILE_CHUNK_SIZE = 64 * 1024;
+/**
+ * 文件分片大小（§6.6）。名义上是 64KB，但必须给二进制帧头
+ * `[u8 type][u16 idLen][id][u32 index]`（≈24B）留出余量，保证整帧 ≤ SCTP
+ * `a=max-message-size`（65536）。否则 >64KB 的文件在真实 DataChannel 上会抛
+ * "Message too large"，只在 mock 传输的单测里测不出来。
+ */
+export const FILE_CHUNK_SIZE = 64 * 1024 - 512;
 
 export type CtrlPointerFrame = {
   ch: "ctrl";
