@@ -696,31 +696,34 @@ export function createAppServer(config: ServerConfig): AppServer {
     rooms,
     listen(port = config.port, host = config.host) {
       return new Promise((resolve, reject) => {
-        const cleanup = () => {
-          http.off("error", onError);
-          wss.off("error", onError);
+        const bind = (p: number, h: string): void => {
+          const cleanup = () => {
+            http.off("error", onError);
+            wss.off("error", onError);
+          };
+          const onError = (err: Error) => {
+            cleanup();
+            // 默认监听 "::" 以同时支持 IPv6 与 IPv4；系统禁用 IPv6 时回落到 0.0.0.0
+            const code = (err as NodeJS.ErrnoException).code;
+            if (h === "::" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT" || code === "EINVAL")) {
+              log.warn("IPv6 不可用，改用 0.0.0.0 监听", { error: err.message });
+              bind(p, "0.0.0.0");
+              return;
+            }
+            reject(err);
+          };
+          http.once("error", onError);
+          // WebSocketServer 会把底层 http server 的 listen EADDRINUSE 转发成自己的 error
+          wss.once("error", onError);
+          http.listen(p, h, () => {
+            cleanup();
+            const addr = http.address() as AddressInfo;
+            listeningPort = addr.port;
+            log.info(`listening on ${h}:${addr.port}`);
+            resolve(addr.port);
+          });
         };
-        const onError = (err: Error) => {
-          cleanup();
-          // 默认监听 "::" 以同时支持 IPv6 与 IPv4；系统禁用 IPv6 时回落到 0.0.0.0
-          const code = (err as NodeJS.ErrnoException).code;
-          if (host === "::" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT" || code === "EINVAL")) {
-            log.warn("IPv6 不可用，改用 0.0.0.0 监听", { error: err.message });
-            listen(port, "0.0.0.0").then(resolve, reject);
-            return;
-          }
-          reject(err);
-        };
-        http.once("error", onError);
-        // WebSocketServer 会把底层 http server 的 listen EADDRINUSE 转发成自己的 error
-        wss.once("error", onError);
-        http.listen(port, host, () => {
-          cleanup();
-          const addr = http.address() as AddressInfo;
-          listeningPort = addr.port;
-          log.info(`listening on ${host}:${addr.port}`);
-          resolve(addr.port);
-        });
+        bind(port, host);
       });
     },
     port() {
