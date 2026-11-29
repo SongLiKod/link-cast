@@ -11,12 +11,19 @@ export interface PeerSessionOptions {
   isInitiator: boolean;
   localStream?: MediaStream | null;
   iceServers: RTCIceServer[];
+  /** 传输策略：all=自动直连优先，relay=仅中继 */
+  iceTransportPolicy?: RTCIceTransportPolicy;
+  /** 编码偏好：auto / h264 / vp8 / vp9 / av1（在 offer 前限制编解码列表） */
+  codecPreference?: VideoCodecPreference;
   onLocalDescription: (desc: RTCSessionDescriptionInit) => void;
   onIceCandidate: (candidate: RTCIceCandidateInit | null) => void;
   onRemoteStream: (stream: MediaStream) => void;
   onConnectionState: (state: RTCPeerConnectionState, iceState: RTCIceConnectionState) => void;
   onDataChannel?: (label: string, channel: RTCDataChannel) => void;
 }
+
+export type VideoCodecPreference = "auto" | "h264" | "vp8" | "vp9" | "av1";
+export type DegradationMode = "auto" | "maintain-framerate" | "maintain-resolution" | "balanced";
 
 /** 数据通道标签（§6.6） */
 export const CH_CTRL = "ctrl";
@@ -31,7 +38,11 @@ export class PeerSession {
   remoteCaps: Capability | null = null;
 
   constructor(private readonly opts: PeerSessionOptions) {
-    this.pc = new RTCPeerConnection({ iceServers: opts.iceServers, bundlePolicy: "max-bundle" });
+    this.pc = new RTCPeerConnection({
+      iceServers: opts.iceServers,
+      bundlePolicy: "max-bundle",
+      iceTransportPolicy: opts.iceTransportPolicy ?? "all",
+    });
 
     this.pc.onicecandidate = (ev) => {
       opts.onIceCandidate(ev.candidate ? ev.candidate.toJSON() : null);
@@ -53,6 +64,40 @@ export class PeerSession {
       this.createChannel(CH_META, { ordered: false, maxRetransmits: 0 });
       for (const track of opts.localStream?.getTracks() ?? []) {
         this.pc.addTrack(track, opts.localStream!);
+      }
+      this.applyCodecPreference(opts.codecPreference);
+    }
+  }
+
+  /** 限制 offer 里的视频编解码（必须在 createOffer 之前调用） */
+  applyCodecPreference(pref?: VideoCodecPreference): void {
+    if (!pref || pref === "auto") return;
+    const caps = typeof RTCRtpSender !== "undefined" ? RTCRtpSender.getCapabilities("video") : null;
+    if (!caps) return;
+    const wanted = caps.codecs.filter((c) => c.mimeType.toLowerCase().includes(pref.toLowerCase()));
+    if (wanted.length === 0) return;
+    for (const t of this.pc.getTransceivers()) {
+      if (t.sender.track?.kind !== "video") continue;
+      try {
+        t.setCodecPreferences(wanted);
+      } catch {
+        /* 老浏览器不支持则忽略 */
+      }
+    }
+  }
+
+  /** 带宽/CPU 不足时的取舍策略（保帧率 or 保分辨率） */
+  applyDegradation(mode: DegradationMode): void {
+    for (const sender of this.pc.getSenders()) {
+      if (sender.track?.kind !== "video") continue;
+      const params = sender.getParameters();
+      // degradationPreference 在 TS 类型里可能缺失，运行时标准字段
+      (params as unknown as { degradationPreference?: string }).degradationPreference =
+        mode === "auto" ? "balanced" : mode;
+      try {
+        void sender.setParameters(params).catch(() => undefined);
+      } catch {
+        /* noop */
       }
     }
   }

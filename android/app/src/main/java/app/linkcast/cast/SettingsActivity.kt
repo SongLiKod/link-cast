@@ -73,7 +73,31 @@ class SettingsActivity : AppCompatActivity() {
 
         // ---- 帧率 ----
         card(root, "帧率") {
-            radio("castFps", listOf("30" to "30 fps（推荐，最稳）", "60" to "60 fps（更顺滑，吃性能）"))
+            radio(
+                "castFps",
+                listOf(
+                    "15" to "15 fps（省流量）",
+                    "24" to "24 fps（影视）",
+                    "30" to "30 fps（推荐，最稳）",
+                    "60" to "60 fps（更顺滑，吃性能）",
+                ),
+            )
+        }
+
+        // ---- 码率 ----
+        card(root, "码率上限") {
+            radio(
+                "castBitrate",
+                listOf(
+                    "auto" to "跟随画质档位（推荐）",
+                    "1000" to "1 Mbps（弱网）",
+                    "2000" to "2 Mbps",
+                    "4000" to "4 Mbps",
+                    "8000" to "8 Mbps",
+                    "12000" to "12 Mbps",
+                    "20000" to "20 Mbps（局域网）",
+                ),
+            )
         }
 
         // ---- 编码器 ----
@@ -84,9 +108,23 @@ class SettingsActivity : AppCompatActivity() {
                     "auto" to "自动（优先硬件 H.264）",
                     "h264" to "H.264（兼容性最好，硬件加速）",
                     "vp8" to "VP8（软件编码，兼容老机型）",
+                    "vp9" to "VP9（压缩率高，解码要求高）",
+                    "av1" to "AV1（最新，很多机型不支持）",
                 ),
             )
             hint("观看端解不出画面时，可尝试改成 VP8。")
+        }
+
+        // ---- 降级策略 ----
+        card(root, "带宽不足时的降级策略") {
+            radio(
+                "castDegradation",
+                listOf(
+                    "framerate" to "保帧率（画面顺滑，降清晰度）",
+                    "resolution" to "保清晰度（降帧率）",
+                    "balanced" to "平衡（默认）",
+                ),
+            )
         }
 
         // ---- 传输 ----

@@ -16,6 +16,7 @@ import {
 } from "@linkcast/protocol";
 import { SignalingClient, type SignalStatus } from "../lib/signaling";
 import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSession";
+import type { DegradationMode, VideoCodecPreference } from "../lib/peerSession";
 import { ControlInbox, applyControlFrame } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, formatBytes, formatDuration } from "../lib/recorder";
@@ -81,6 +82,13 @@ export function SenderPage() {
   const [mode, setMode] = useState<RoomMode>("open");
   const [password, setPassword] = useState("");
   const [qualityId, setQualityId] = useState("hd");
+  /** 以下为「参数与传输」里的细粒度覆盖项，auto 表示跟随画质档位 */
+  const [fpsOverride, setFpsOverride] = useState("auto");
+  const [bitrateOverride, setBitrateOverride] = useState("auto");
+  const [codecPref, setCodecPref] = useState<VideoCodecPreference>("auto");
+  const [contentHintPref, setContentHintPref] = useState<"auto" | "detail" | "text" | "motion">("auto");
+  const [degradation, setDegradation] = useState<DegradationMode>("auto");
+  const [icePolicy, setIcePolicy] = useState<"all" | "relay">("all");
   const [entitlement, setEntitlement] = useState<Entitlement>(FREE_ENTITLEMENT);
   const [connStates, setConnStates] = useState<Record<string, { state: string; conn: "p2p" | "turn" | "none" }>>({});
   const [outStats, setOutStats] = useState({ bitrateKbps: 0, fps: 0, codec: "" });
@@ -115,6 +123,13 @@ export function SenderPage() {
   const selfId = getDeviceId();
   const viewers = (room?.peers ?? []).filter((p) => p.deviceId !== selfId);
   const preset = QUALITY_PRESETS.find((p) => p.id === qualityId) ?? QUALITY_PRESETS[2]!;
+  /** 实际生效的帧率/码率：细粒度覆盖优先，auto 时跟随档位 */
+  const effFps = fpsOverride === "auto" ? preset.fps : Number(fpsOverride);
+  const effBitrateKbps = bitrateOverride === "auto" ? preset.maxBitrateKbps : Number(bitrateOverride);
+  const effBitrateRef = useRef(effBitrateKbps);
+  useEffect(() => {
+    effBitrateRef.current = effBitrateKbps;
+  }, [effBitrateKbps]);
 
   useEffect(() => {
     roomRef.current = room;
@@ -265,6 +280,8 @@ export function SenderPage() {
       isInitiator: true,
       localStream: streamRef.current,
       iceServers: iceServersRef.current,
+      iceTransportPolicy: icePolicy,
+      codecPreference: codecPref,
       onLocalDescription: (desc) => {
         sig.send(desc.type === "answer" ? "rtc.answer" : "rtc.offer", { to: peerId, sdp: desc.sdp });
       },
@@ -299,8 +316,9 @@ export function SenderPage() {
     linksRef.current.set(peerId, { session, inbox, transfer, sampler: null });
     setConnStates((prev) => ({ ...prev, [peerId]: { state: "negotiating", conn: "none" } }));
     void session.createOffer();
-    // 应用当前档位
-    session.applyBitrate(preset.maxBitrateKbps);
+    // 应用当前码率 / 降级策略
+    session.applyBitrate(effBitrateRef.current);
+    session.applyDegradation(degradation);
   }
 
   function wireChannel(peerId: string, label: string, ch: RTCDataChannel): void {
@@ -394,10 +412,6 @@ export function SenderPage() {
 
   async function startShare(): Promise<void> {
     if (creating) return;
-    if (preset.requiresEntitlement && !entitlement.features.ultrahd) {
-      toast("该档位为进阶能力，基础 1080p 永久免费", "warning");
-      return;
-    }
     const code = customCode.trim();
     if (code && !/^\d{6}$/.test(code)) {
       toast("房间号需为 6 位数字，或留空自动生成", "warning");
@@ -409,7 +423,11 @@ export function SenderPage() {
     }
     setCreating(true);
     try {
-      const videoConstraints = { frameRate: { ideal: preset.fps, max: preset.fps } };
+      const videoConstraints = {
+        frameRate: { ideal: effFps, max: effFps },
+        // 档位决定采集高度上限（浏览器会把屏幕按比例缩到该高度）
+        height: { max: preset.maxHeight },
+      };
       let stream: MediaStream;
       try {
         stream = await navigator.mediaDevices.getDisplayMedia({ video: videoConstraints, audio: true });
@@ -442,7 +460,14 @@ export function SenderPage() {
       else rebuildAllSessions(); // 重新共享：为已有观看端换轨重建
 
       const t = stream.getVideoTracks()[0];
-      void t?.applyConstraints({ frameRate: { ideal: preset.fps, max: preset.fps } }).catch(() => undefined);
+      void t?.applyConstraints({ frameRate: { ideal: effFps, max: effFps } }).catch(() => undefined);
+      if (t && contentHintPref !== "auto") {
+        try {
+          t.contentHint = contentHintPref;
+        } catch {
+          /* 个别浏览器不支持 */
+        }
+      }
     } catch (err) {
       const name = (err as Error).name;
       if (name === "NotAllowedError") toast("已取消共享或权限被拒绝", "warning");
@@ -490,20 +515,81 @@ export function SenderPage() {
   async function changeQuality(id: string): Promise<void> {
     const next = QUALITY_PRESETS.find((p) => p.id === id);
     if (!next) return;
-    if (next.requiresEntitlement && !entitlement.features.ultrahd) {
-      toast("该档位为进阶能力（4K/120fps），基础 1080p 不锁", "warning");
-      return;
-    }
     setQualityId(id);
-    for (const [, link] of linksRef.current) link.session.applyBitrate(next.maxBitrateKbps);
+    const kbps = bitrateOverride === "auto" ? next.maxBitrateKbps : Number(bitrateOverride);
+    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
     const track = streamRef.current?.getVideoTracks()[0];
     if (track) {
+      const fps = fpsOverride === "auto" ? next.fps : Number(fpsOverride);
       try {
-        await track.applyConstraints({ frameRate: { ideal: next.fps, max: next.fps } });
+        await track.applyConstraints({
+          frameRate: { ideal: fps, max: fps },
+          height: { max: next.maxHeight },
+        });
         toast(`已切换到「${next.label}」`, "success");
       } catch {
         toast("当前采集源不支持该帧率", "warning");
       }
+    }
+  }
+
+  // ---- 参数与传输：细粒度参数（改动立即生效，必要时自动重新协商）----
+
+  async function applyFps(value: string): Promise<void> {
+    setFpsOverride(value);
+    const fps = value === "auto" ? preset.fps : Number(value);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (!track) return;
+    try {
+      await track.applyConstraints({ frameRate: { ideal: fps, max: fps } });
+      toast(`帧率已设为 ${fps} fps`, "success");
+    } catch {
+      toast("当前采集源不支持该帧率", "warning");
+    }
+  }
+
+  function applyBitrate(value: string): void {
+    setBitrateOverride(value);
+    const kbps = value === "auto" ? preset.maxBitrateKbps : Number(value);
+    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
+    toast(`码率上限已设为 ${(kbps / 1000).toFixed(0)} Mbps`, "success");
+  }
+
+  function applyCodec(value: VideoCodecPreference): void {
+    setCodecPref(value);
+    if (linksRef.current.size > 0) {
+      // 编解码只能在 offer 前确定，改动后重建会话
+      rebuildAllSessions();
+      toast(`编码偏好已设为 ${value.toUpperCase()}，正在重建连接`, "info");
+    } else {
+      toast(`编码偏好已设为 ${value.toUpperCase()}`, "success");
+    }
+  }
+
+  function applyContentHint(value: "auto" | "detail" | "text" | "motion"): void {
+    setContentHintPref(value);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track) {
+      try {
+        track.contentHint = value === "auto" ? "" : value;
+      } catch {
+        /* noop */
+      }
+    }
+    toast(value === "auto" ? "内容优化：自动" : `内容优化：${value}`, "success");
+  }
+
+  function applyDegradation(value: DegradationMode): void {
+    setDegradation(value);
+    for (const [, link] of linksRef.current) link.session.applyDegradation(value);
+    toast("降级策略已更新", "success");
+  }
+
+  function applyIcePolicy(value: "all" | "relay"): void {
+    setIcePolicy(value);
+    if (linksRef.current.size > 0) {
+      rebuildAllSessions();
+      toast(value === "relay" ? "传输：仅中继，正在重建连接" : "传输：自动，正在重建连接", "info");
     }
   }
 
@@ -736,16 +822,79 @@ export function SenderPage() {
           <div className="card-title">参数与传输</div>
           <div className="stack">
             <label className="field">
-              画质档位（基础 1080p 永久免费）
+              画质档位（全部档位已解锁）
               <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
                 {QUALITY_PRESETS.map((p) => (
                   <option key={p.id} value={p.id}>
                     {p.label}
-                    {p.requiresEntitlement ? "（进阶）" : ""}
+                    {p.requiresEntitlement ? "（高负载）" : ""}
                   </option>
                 ))}
               </select>
             </label>
+            <label className="field">
+              帧率（默认跟随档位）
+              <select value={fpsOverride} onChange={(e) => void applyFps(e.target.value)}>
+                <option value="auto">跟随档位（{preset.fps} fps）</option>
+                <option value="15">15 fps（省流量）</option>
+                <option value="24">24 fps</option>
+                <option value="30">30 fps</option>
+                <option value="60">60 fps</option>
+                <option value="120">120 fps（高刷屏）</option>
+              </select>
+            </label>
+            <label className="field">
+              码率上限（默认跟随档位）
+              <select value={bitrateOverride} onChange={(e) => applyBitrate(e.target.value)}>
+                <option value="auto">跟随档位（{(preset.maxBitrateKbps / 1000).toFixed(0)} Mbps）</option>
+                <option value="1000">1 Mbps（弱网）</option>
+                <option value="2000">2 Mbps</option>
+                <option value="4000">4 Mbps</option>
+                <option value="8000">8 Mbps</option>
+                <option value="12000">12 Mbps</option>
+                <option value="20000">20 Mbps</option>
+                <option value="40000">40 Mbps（局域网超大码率）</option>
+              </select>
+            </label>
+            <label className="field">
+              视频编码（改动会重建连接）
+              <select value={codecPref} onChange={(e) => applyCodec(e.target.value as VideoCodecPreference)}>
+                <option value="auto">自动（浏览器择优）</option>
+                <option value="h264">H.264（兼容最好）</option>
+                <option value="vp8">VP8（最稳的软件编码）</option>
+                <option value="vp9">VP9（高压缩比）</option>
+                <option value="av1">AV1（最新，解码要求高）</option>
+              </select>
+            </label>
+            <label className="field">
+              内容优化（contentHint）
+              <select value={contentHintPref} onChange={(e) => applyContentHint(e.target.value as "auto" | "detail" | "text" | "motion")}>
+                <option value="auto">自动</option>
+                <option value="text">文字优先（文档/代码更清晰）</option>
+                <option value="detail">细节优先（静态画面更清晰）</option>
+                <option value="motion">运动优先（视频/动画更顺）</option>
+              </select>
+            </label>
+            <label className="field">
+              降级策略（带宽不足时）
+              <select value={degradation} onChange={(e) => applyDegradation(e.target.value as DegradationMode)}>
+                <option value="auto">自动（平衡）</option>
+                <option value="maintain-framerate">保帧率（画面顺滑，降清晰度）</option>
+                <option value="maintain-resolution">保清晰度（降帧率）</option>
+                <option value="balanced">平衡</option>
+              </select>
+            </label>
+            <label className="field">
+              传输方式（改动会重建连接）
+              <select value={icePolicy} onChange={(e) => applyIcePolicy(e.target.value as "all" | "relay")}>
+                <option value="all">自动（P2P 直连优先）</option>
+                <option value="relay">仅中继（需服务端 TURN）</option>
+              </select>
+            </label>
+            <div className="caption">
+              当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}
+              {codecPref === "auto" ? "自动" : codecPref.toUpperCase()} · 权益 {entitlement.plan}
+            </div>
             <label className="field">
               发送文件给观看端
               <input

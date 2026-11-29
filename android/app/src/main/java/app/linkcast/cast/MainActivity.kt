@@ -242,7 +242,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             else -> "自动编码"
         }
         val transport = if (prefs.getString("castTransport", "auto") == "relay") "仅中继" else "自动直连"
-        tvParams.text = "当前参数：$quality · ${fps}fps · $codec · $transport（点「投屏设置」修改）"
+        val bitrate = prefs.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
+        val bitrateLabel = if (bitrate > 0) " · ${bitrate / 1000}Mbps" else ""
+        tvParams.text = "当前参数：$quality · ${fps}fps$bitrateLabel · $codec · $transport（点「投屏设置」修改）"
     }
 
     override fun onStop() {

@@ -422,12 +422,15 @@ object CastEngine {
     private fun quality(ctx: Context): Quality {
         val p = prefs(ctx)
         val fps = p.getString("castFps", "30")?.toIntOrNull()?.coerceIn(15, 60) ?: 30
-        return when (p.getString("castQuality", "auto")) {
+        val base = when (p.getString("castQuality", "auto")) {
             "smooth" -> Quality(1280, fps, 2500)
             "hd" -> Quality(1920, fps, 8000)
             "uhd" -> Quality(2560, fps, 12000)
             else -> Quality(1920, fps, 6000)
         }
+        // 码率可单独覆盖（0 / 空 = 跟随档位）
+        val override = p.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
+        return if (override > 0) base.copy(maxKbps = override) else base
     }
 
     /** 采集分辨率：取当前显示尺寸，长边按画质档位封顶 */
@@ -894,7 +897,12 @@ object CastEngine {
         val q = quality(ctx)
         try {
             val params = sender.parameters ?: return
-            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            val degrade = when (prefs(ctx).getString("castDegradation", "framerate")) {
+                "resolution" -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                "balanced" -> org.webrtc.RtpParameters.DegradationPreference.BALANCED
+                else -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            }
+            params.degradationPreference = degrade
             for (enc in params.encodings) {
                 enc.maxFramerate = q.fps
                 enc.maxBitrateBps = q.maxKbps * 1000
@@ -917,6 +925,8 @@ object CastEngine {
         val want = when (prefs(ctx).getString("castCodec", "auto")) {
             "h264" -> "H264"
             "vp8" -> "VP8"
+            "vp9" -> "VP9"
+            "av1" -> "AV1"
             else -> return
         }
         val caps = runCatching {
