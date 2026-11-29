@@ -25,7 +25,7 @@ export function RoomInfo({ roomCode, joinUrl, mode }: Props) {
   const modeLabel = mode === "approval" ? "需审批加入" : mode === "password" ? "需密码加入" : "凭码即可加入";
 
   return (
-    <div className="room-info">
+    <div className="room-panel">
       <div className="qr-box">{qr && <img src={qr} alt="房间二维码" />}</div>
       <div className="stack room-info-body">
         <div>
@@ -36,7 +36,7 @@ export function RoomInfo({ roomCode, joinUrl, mode }: Props) {
         </div>
         <div className="row">
           <button
-            className="btn btn-sm"
+            className="btn btn-primary btn-sm"
             onClick={() => {
               void navigator.clipboard?.writeText(joinUrl).then(
                 () => toast("投屏链接已复制", "success"),
@@ -59,8 +59,11 @@ export function RoomInfo({ roomCode, joinUrl, mode }: Props) {
           </button>
         </div>
         <div className="caption">投屏期间自动续期；所有人离开后房间自动回收（约 2 小时）</div>
-        <div className="caption" style={{ wordBreak: "break-all" }}>
-          {joinUrl}
+        <div className="addr-row">
+          <span className="tag primary">链接</span>
+          <span className="addr-host" style={{ flex: 1 }}>
+            {joinUrl}
+          </span>
         </div>
       </div>
     </div>

@@ -47,54 +47,54 @@ export function HomePage() {
   return (
     <div className="page-center home-page">
       <div className="home-layout">
-        <div className="card" style={{ textAlign: "center" }}>
-          <div className="app-logo" style={{ justifyContent: "center", fontSize: 28 }}>
-            ⦿ LinkCast 联投
-          </div>
-          <p className="muted">
-            浏览器打开即用的跨端投屏：局域网免费、全方向、低延迟、无广告无水印。
+        <div className="card card-hero" style={{ textAlign: "left" }}>
+          <h1 className="hero-title">把这块屏幕，投给身边的人</h1>
+          <p className="hero-sub">
+            浏览器打开即用：局域网直连、低延迟、无广告无水印。手机 App、Windows 桌面端与网页端可互相投屏。
           </p>
 
           {active && (
-            <div className="card" style={{ marginTop: 12, textAlign: "left", background: "var(--bg-soft, #f2f8f5)" }}>
-              <div className="card-title" style={{ marginBottom: 6 }}>
-                ● 正在投屏 · 房间 {active.roomCode}
+            <div className="card card-soft" style={{ marginBottom: 16 }}>
+              <div className="row" style={{ gap: 8, marginBottom: 6 }}>
+                <span className="live-dot" />
+                <strong>正在投屏 · 房间 {active.roomCode}</strong>
+                <span className="tag primary">观看端 {active.viewers}</span>
               </div>
-              <div className="caption">
-                观看端 {active.viewers} 台 · 切到首页不会中断共享
+              <div className="caption" style={{ marginBottom: 10 }}>
+                切到首页不会中断共享，采集与连接都保持。
               </div>
-              <div className="row" style={{ marginTop: 8, gap: 8, flexWrap: "wrap" }}>
+              <div className="row" style={{ gap: 8 }}>
                 <button className="btn btn-primary btn-sm" onClick={() => navigate("/send")}>
                   返回投屏页
                 </button>
                 <button className="btn btn-sm" onClick={() => copy(active.link)}>
-                  {copied === active.link ? "已复制" : "复制观看链接"}
+                  {copied === active.link ? "✓ 已复制" : "复制观看链接"}
                 </button>
               </div>
             </div>
           )}
 
-          <div className="stack" style={{ marginTop: 16 }}>
+          <div className="hero-actions">
             <button className="btn btn-primary btn-lg" onClick={() => navigate("/send")}>
               创建投屏（发送端）
             </button>
-            <hr className="sep" />
-            <div className="row">
-              <input
-                type="text"
-                className="join-code-input"
-                inputMode="numeric"
-                maxLength={6}
-                placeholder="6 位房间码"
-                value={code}
-                onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
-                onKeyDown={(e) => e.key === "Enter" && join()}
-                aria-label="房间码"
-              />
-              <button className="btn btn-primary" disabled={!/^\d{6}$/.test(code)} onClick={join}>
-                加入投屏
-              </button>
-            </div>
+          </div>
+
+          <div className="row" style={{ marginTop: 18 }}>
+            <input
+              type="text"
+              className="join-code-input"
+              inputMode="numeric"
+              maxLength={6}
+              placeholder="输入 6 位房间码"
+              value={code}
+              onChange={(e) => setCode(e.target.value.replace(/\D/g, ""))}
+              onKeyDown={(e) => e.key === "Enter" && join()}
+              aria-label="房间码"
+            />
+            <button className="btn btn-lg" disabled={!/^\d{6}$/.test(code)} onClick={join}>
+              加入投屏
+            </button>
           </div>
         </div>
 
@@ -119,29 +119,29 @@ export function HomePage() {
           {!net && <div className="caption">正在读取网卡地址…（需要信令服务在运行）</div>}
           {net && net.addresses.length === 0 && <div className="caption">未检测到可用的局域网地址</div>}
           {net && net.addresses.length > 0 && (
-            <div className="stack" style={{ gap: 6 }}>
+            <div className="stack" style={{ gap: 8 }}>
               {net.addresses.map((a) => (
-                <div key={`${a.iface}-${a.address}`} className="row" style={{ gap: 8, flexWrap: "wrap" }}>
-                  <span className={`tag ${a.family === "IPv6" ? "info" : ""}`}>{a.family}</span>
-                  <span className="num" style={{ minWidth: 150 }}>
-                    {a.host}
-                  </span>
-                  <span className="caption" style={{ flex: 1, minWidth: 80 }}>
-                    {a.iface}
-                    {a.linkLocal ? "（链路本地，可能不可用）" : ""}
-                  </span>
+                <div key={`${a.iface}-${a.address}`} className="addr-row">
+                  <span className={`tag ${a.family === "IPv6" ? "primary" : "success"}`}>{a.family}</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="addr-host">{a.host}</div>
+                    <div className="addr-meta">
+                      {a.iface}
+                      {a.linkLocal ? " · 链路本地，可能不可用" : ""}
+                    </div>
+                  </div>
                   <button className="btn btn-sm" onClick={() => copy(a.webUrl)}>
-                    {copied === a.webUrl ? "已复制" : "复制网址"}
+                    {copied === a.webUrl ? "✓ 已复制" : "复制网址"}
                   </button>
                 </div>
               ))}
               {net.hostname && (
-                <div className="row" style={{ gap: 8, flexWrap: "wrap" }}>
+                <div className="addr-row">
                   <span className="tag">域名</span>
-                  <span className="num" style={{ minWidth: 150 }}>
-                    {net.hostname}.local
-                  </span>
-                  <span className="caption" style={{ flex: 1 }}>局域网 mDNS（部分路由器/系统可能不解析）</span>
+                  <div style={{ flex: 1, minWidth: 0 }}>
+                    <div className="addr-host">{net.hostname}.local</div>
+                    <div className="addr-meta">局域网 mDNS（部分路由器/系统可能不解析）</div>
+                  </div>
                 </div>
               )}
             </div>

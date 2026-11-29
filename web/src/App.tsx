@@ -60,21 +60,42 @@ export function App() {
   return (
     <div className="app-shell">
       <header className="app-header">
-        <span className="app-logo">⦿ LinkCast 联投</span>
-        <nav className="row">
-          <button className="btn btn-sm" onClick={() => navigate("/")}>
+        <div className="brand">
+          <span className="brand-mark">⦿</span>
+          <span className="brand-text">
+            <span className="brand-name">LinkCast 联投</span>
+            <span className="brand-sub">局域网投屏 · 免登录 · 无广告</span>
+          </span>
+        </div>
+        <nav className="nav-pills" aria-label="主导航">
+          <button
+            type="button"
+            className={`nav-pill ${!isSend && !isRecv ? "active" : ""}`}
+            onClick={() => navigate("/")}
+          >
             首页
           </button>
-          <button className={`btn btn-sm ${isSend ? "btn-primary" : ""}`} onClick={() => navigate("/send")}>
+          <button type="button" className={`nav-pill ${isSend ? "active" : ""}`} onClick={() => navigate("/send")}>
             发送端
           </button>
         </nav>
         <div className="app-sub">
-          <button className="btn btn-sm" title="长辈简易模式" aria-pressed={elder} onClick={() => setElder(!elder)}>
-            Aa 长辈模式
+          <button
+            type="button"
+            className="icon-btn"
+            title="长辈简易模式（放大字号）"
+            aria-pressed={elder}
+            onClick={() => setElder(!elder)}
+          >
+            Aa
           </button>
-          <button className="btn btn-sm" title="切换浅色/深色主题" onClick={() => setTheme(theme === "light" ? "dark" : "light")}>
-            {theme === "light" ? "☾ 深色" : "☀ 浅色"}
+          <button
+            type="button"
+            className="icon-btn"
+            title={theme === "light" ? "切换到深色" : "切换到浅色"}
+            onClick={() => setTheme(theme === "light" ? "dark" : "light")}
+          >
+            {theme === "light" ? "☾" : "☀"}
           </button>
           <input
             type="text"
@@ -83,6 +104,7 @@ export function App() {
             onChange={(e) => setName(e.target.value)}
             onBlur={(e) => setDeviceName(e.target.value)}
             aria-label="设备名称"
+            placeholder="设备名称"
           />
         </div>
       </header>

@@ -1,16 +1,21 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- LinkCast tokens（§13.1）：浅色主题 -->
-    <color name="lc_primary">#2584FF</color>
-    <color name="lc_primary_hover">#4096FF</color>
-    <color name="lc_success">#00B42A</color>
-    <color name="lc_warning">#FF7D00</color>
-    <color name="lc_danger">#F53F3F</color>
-    <color name="lc_info">#86909C</color>
-    <color name="lc_bg">#F7F8FA</color>
+    <!-- LinkCast tokens（§13.1）：与 Web 端保持同一套色板 -->
+    <color name="lc_primary">#2F6BFF</color>
+    <color name="lc_primary_hover">#4B7FFF</color>
+    <color name="lc_primary_soft">#EAF0FF</color>
+    <color name="lc_success">#12B76A</color>
+    <color name="lc_success_soft">#E7F8F0</color>
+    <color name="lc_warning">#F79009</color>
+    <color name="lc_warning_soft">#FFF6E5</color>
+    <color name="lc_danger">#F04438</color>
+    <color name="lc_danger_soft">#FEECEA</color>
+    <color name="lc_info">#667085</color>
+    <color name="lc_bg">#F5F7FB</color>
     <color name="lc_card">#FFFFFF</color>
-    <color name="lc_text">#1D2129</color>
-    <color name="lc_text2">#4E5969</color>
-    <color name="lc_line">#E5E6EB</color>
+    <color name="lc_soft">#EEF2F8</color>
+    <color name="lc_text">#101828</color>
+    <color name="lc_text2">#475467</color>
+    <color name="lc_line">#E4E9F2</color>
     <color name="lc_white">#FFFFFF</color>
 </resources>

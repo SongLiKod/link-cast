@@ -712,55 +712,57 @@ export function SenderPage() {
 
   if (!room) {
     return (
-      <div className="page-center stack">
-        <div className="card">
-          <div className="card-title">创建投屏</div>
-          <div className="stack">
-            <label className="field">
-              准入方式
-              <select value={mode} onChange={(e) => setMode(e.target.value as RoomMode)}>
-                <option value="open">开放（凭码即可加入）</option>
-                <option value="password">密码保护</option>
-                <option value="approval">需我审批</option>
-              </select>
-            </label>
-            {mode === "password" && (
+      <div className="page-center stack" style={{ maxWidth: 880 }}>
+        <div className="grid-2" style={{ alignItems: "start" }}>
+          <div className="card">
+            <div className="card-title">创建投屏</div>
+            <div className="stack">
               <label className="field">
-                房间密码（至少 4 位）
-                <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="用于加入验证" />
+                准入方式
+                <select value={mode} onChange={(e) => setMode(e.target.value as RoomMode)}>
+                  <option value="open">开放（凭码即可加入）</option>
+                  <option value="password">密码保护</option>
+                  <option value="approval">需我审批</option>
+                </select>
               </label>
-            )}
-            <label className="field">
-              自定义房间号（可选，6 位数字）
-              <input
-                type="text"
-                inputMode="numeric"
-                maxLength={6}
-                value={customCode}
-                onChange={(e) => setCustomCode(e.target.value.replace(/\D/g, ""))}
-                placeholder="留空自动生成，例如 888888"
-              />
-            </label>
-            <button
-              className="btn btn-primary btn-lg"
-              disabled={creating || signalStatus === "closed"}
-              onClick={() => void startShare()}
-            >
-              {creating ? <span className="spinner" /> : null} 开始投屏（选择屏幕/窗口）
-            </button>
-            {!canCaptureScreen() && (
-              <div className="tag danger" style={{ whiteSpace: "normal", lineHeight: 1.6 }}>
-                {captureBlockedReason()}
+              {mode === "password" && (
+                <label className="field">
+                  房间密码（至少 4 位）
+                  <input type="password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="用于加入验证" />
+                </label>
+              )}
+              <label className="field">
+                自定义房间号（可选，6 位数字）
+                <input
+                  type="text"
+                  inputMode="numeric"
+                  maxLength={6}
+                  value={customCode}
+                  onChange={(e) => setCustomCode(e.target.value.replace(/\D/g, ""))}
+                  placeholder="留空自动生成，例如 888888"
+                />
+              </label>
+              <button
+                className="btn btn-primary btn-lg"
+                disabled={creating || signalStatus === "closed"}
+                onClick={() => void startShare()}
+              >
+                {creating ? <span className="spinner" /> : null} 开始投屏（选择屏幕/窗口）
+              </button>
+              {!canCaptureScreen() && (
+                <div className="tag danger" style={{ whiteSpace: "normal", lineHeight: 1.6 }}>
+                  {captureBlockedReason()}
+                </div>
+              )}
+              <div className="caption">
+                采集权限由浏览器弹窗确认；要转发声音，请在共享弹窗中勾选「分享系统音频」（整个屏幕）或「分享标签页音频」。
+                局域网直连、1080p、录制与扫码接收全部免费，不设水印与时长墙。
+                {signalStatus !== "open" && <span className="tag warning">信令：{signalStatus}</span>}
               </div>
-            )}
-            <div className="caption">
-              采集权限由浏览器弹窗确认；要转发声音，请在共享弹窗中勾选「分享系统音频」（整个屏幕）或「分享标签页音频」。
-              局域网直连、1080p、录制与扫码接收全部免费，不设水印与时长墙。
-              {signalStatus !== "open" && <span className="tag warning">信令：{signalStatus}</span>}
             </div>
           </div>
+          <DiagPanel items={diagItems()} />
         </div>
-        <DiagPanel items={diagItems()} />
       </div>
     );
   }
@@ -795,13 +797,31 @@ export function SenderPage() {
             <span className="num">{formatBytes(rec.bytes)}</span>（本地保存，不经云端）
           </div>
         )}
-        <div className="row" style={{ marginTop: 8 }}>
-          <span className="tag success">
-            码率 <span className="num">{outStats.bitrateKbps}</span> kbps
-          </span>
-          <span className="tag success">
-            帧率 <span className="num">{outStats.fps}</span> fps
-          </span>
+        <div className="stat-chips" style={{ marginTop: 12 }}>
+          <div className="stat-chip">
+            <span className="k">码率</span>
+            <span className="v">
+              {outStats.bitrateKbps} <span style={{ fontSize: 11, fontWeight: 500 }}>kbps</span>
+            </span>
+          </div>
+          <div className="stat-chip">
+            <span className="k">帧率</span>
+            <span className="v">
+              {outStats.fps} <span style={{ fontSize: 11, fontWeight: 500 }}>fps</span>
+            </span>
+          </div>
+          <div className="stat-chip">
+            <span className="k">编码</span>
+            <span className="v" style={{ fontSize: 14 }}>
+              {outStats.codec || "—"}
+            </span>
+          </div>
+          <div className="stat-chip">
+            <span className="k">观看端</span>
+            <span className="v">
+              {viewers.length} <span style={{ fontSize: 11, fontWeight: 500 }}>台</span>
+            </span>
+          </div>
         </div>
       </div>
 
