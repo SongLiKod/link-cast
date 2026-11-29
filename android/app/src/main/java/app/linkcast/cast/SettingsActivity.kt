@@ -1,0 +1,283 @@
+package app.linkcast.cast
+
+import android.content.Context
+import android.content.Intent
+import android.graphics.Color
+import android.net.Uri
+import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
+import android.view.View
+import android.view.ViewGroup
+import android.widget.Button
+import android.widget.CompoundButton
+import android.widget.LinearLayout
+import android.widget.RadioButton
+import android.widget.RadioGroup
+import android.widget.ScrollView
+import android.widget.Switch
+import android.widget.TextView
+import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
+
+/**
+ * 投屏参数与传输设置（与 Web/Windows 发送端对齐）：
+ * 画质档位、帧率、编码器、传输方式、系统声音、悬浮提示、观看内核、权限入口。
+ *
+ * 所有选项都写进 SharedPreferences("linkcast")，由 CastEngine / CastOverlay 读取；
+ * 画质/帧率/编码/传输在下次「开始投屏」时生效。
+ */
+class SettingsActivity : AppCompatActivity() {
+
+    private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        title = "投屏设置"
+
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(dp(16), dp(12), dp(16), dp(24))
+        }
+        // 顶部标题（本 App 是 NoActionBar 主题，自己画一个）
+        root.addView(
+            TextView(this).apply {
+                text = "投屏设置"
+                textSize = 20f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.lc_text))
+                setPadding(0, 0, 0, dp(4))
+            },
+        )
+        root.addView(
+            TextView(this).apply {
+                text = "画质/帧率/编码/传输在下次「开始投屏」时生效"
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.lc_text2))
+                setPadding(0, 0, 0, dp(12))
+            },
+        )
+
+        // ---- 画质 ----
+        card(root, "画质档位（采集分辨率 + 码率上限）") {
+            radio(
+                "castQuality",
+                listOf(
+                    "auto" to "自动（1080p / 6 Mbps）",
+                    "smooth" to "流畅（720p / 2.5 Mbps，最省 CPU）",
+                    "hd" to "高清（1080p / 8 Mbps）",
+                    "uhd" to "超清（1440p / 12 Mbps，较吃性能）",
+                ),
+            )
+        }
+
+        // ---- 帧率 ----
+        card(root, "帧率") {
+            radio("castFps", listOf("30" to "30 fps（推荐，最稳）", "60" to "60 fps（更顺滑，吃性能）"))
+        }
+
+        // ---- 编码器 ----
+        card(root, "视频编码") {
+            radio(
+                "castCodec",
+                listOf(
+                    "auto" to "自动（优先硬件 H.264）",
+                    "h264" to "H.264（兼容性最好，硬件加速）",
+                    "vp8" to "VP8（软件编码，兼容老机型）",
+                ),
+            )
+            hint("观看端解不出画面时，可尝试改成 VP8。")
+        }
+
+        // ---- 传输 ----
+        card(root, "传输方式") {
+            radio(
+                "castTransport",
+                listOf(
+                    "auto" to "自动（优先 P2P 直连，失败再走中继）",
+                    "relay" to "仅中继（强制走 TURN，需服务端已配置）",
+                ),
+            )
+            hint("同一 Wi-Fi 下用「自动」即可；跨网络/公司网络可试「仅中继」。")
+        }
+
+        // ---- 系统声音 ----
+        card(root, "声音") {
+            switchRow("systemAudio", "转发系统声音（Android 10+，需麦克风权限）") { checked ->
+                prefs.edit().putBoolean("systemAudio", checked).apply()
+            }
+        }
+
+        // ---- 悬浮提示 ----
+        card(root, "本机悬浮共享提示") {
+            radio(
+                "overlayMode",
+                listOf(
+                    CastOverlay.MODE_OFF to "关闭（观看端零遮挡，推荐）",
+                    CastOverlay.MODE_DOT to "小圆点（观看端一个小黑点）",
+                    CastOverlay.MODE_FULL to "文字条（观看端一块黑色遮挡）",
+                ),
+            ) {
+                if (it != CastOverlay.MODE_OFF && !CastOverlay.canDraw(this@SettingsActivity)) {
+                    CastOverlay.requestPermission(this@SettingsActivity)
+                }
+                // 立即按新样式重画
+                CastOverlay.hide()
+            }
+            hint("原理：只能靠 FLAG_SECURE 把窗口从录制里剔除，被剔除的区域一定是黑色。")
+        }
+
+        // ---- 观看内核 ----
+        card(root, "手机作为观看端时使用的内核") {
+            radio(
+                "viewerEngine",
+                listOf(
+                    "native" to "原生（低延迟，个别机型可能解不出画面）",
+                    "web" to "网页兼容（用 Chrome 内核，和电脑网页端一致）",
+                ),
+            )
+            hint("原生黑屏时选「网页兼容」，加入房间后会直接打开网页观看页。")
+        }
+
+        // ---- 权限 ----
+        card(root, "权限与后台") {
+            button("允许忽略电池优化（后台更稳）") {
+                openBatterySettings()
+            }
+            button("悬浮窗权限设置") {
+                CastOverlay.requestPermission(this@SettingsActivity)
+            }
+            button("应用系统设置（自启动/后台运行）") {
+                startActivity(
+                    Intent(
+                        Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        Uri.parse("package:$packageName"),
+                    ),
+                )
+            }
+        }
+
+        setContentView(
+            ScrollView(this).apply { addView(root) },
+        )
+    }
+
+    override fun onSupportNavigateUp(): Boolean {
+        finish()
+        return true
+    }
+
+    // ---------- 小工具：用代码搭出和 Web 端一致的设置项 ----------
+
+    private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    private fun card(parent: LinearLayout, title: String, build: LinearLayout.() -> Unit) {
+        val card = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            background = ContextCompat.getDrawable(this@SettingsActivity, R.drawable.bg_card)
+            setPadding(dp(14), dp(12), dp(14), dp(12))
+            layoutParams = LinearLayout.LayoutParams(
+                ViewGroup.LayoutParams.MATCH_PARENT,
+                ViewGroup.LayoutParams.WRAP_CONTENT,
+            ).apply { bottomMargin = dp(12) }
+        }
+        card.addView(
+            TextView(this).apply {
+                text = title
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.lc_text))
+                textSize = 14f
+                setTypeface(typeface, android.graphics.Typeface.BOLD)
+            },
+        )
+        card.build()
+        parent.addView(card)
+    }
+
+    private fun LinearLayout.hint(text: String) {
+        addView(
+            TextView(this@SettingsActivity).apply {
+                this.text = text
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.lc_text2))
+                textSize = 11f
+                setPadding(0, dp(4), 0, 0)
+            },
+        )
+    }
+
+    private fun LinearLayout.radio(
+        key: String,
+        options: List<Pair<String, String>>,
+        onChange: ((String) -> Unit)? = null,
+    ) {
+        val group = RadioGroup(this@SettingsActivity).apply {
+            orientation = RadioGroup.VERTICAL
+            setPadding(0, dp(6), 0, 0)
+        }
+        val current = prefs.getString(key, null)
+        options.forEachIndexed { index, (value, label) ->
+            val rb = RadioButton(this@SettingsActivity).apply {
+                id = View.generateViewId()
+                text = label
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@SettingsActivity, R.color.lc_text))
+                tag = value
+                isChecked = if (current != null) current == value else index == 0
+            }
+            group.addView(rb)
+        }
+        group.setOnCheckedChangeListener { g, checkedId ->
+            val rb = g.findViewById<RadioButton>(checkedId) ?: return@setOnCheckedChangeListener
+            val value = rb.tag as? String ?: return@setOnCheckedChangeListener
+            prefs.edit().putString(key, value).apply()
+            onChange?.invoke(value)
+        }
+        addView(group)
+    }
+
+    private fun LinearLayout.switchRow(key: String, label: String, onChange: (Boolean) -> Unit) {
+        val sw = Switch(this@SettingsActivity).apply {
+            text = label
+            textSize = 13f
+            isChecked = prefs.getBoolean(key, true)
+            setOnCheckedChangeListener { _: CompoundButton, checked: Boolean -> onChange(checked) }
+        }
+        addView(sw, LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT))
+    }
+
+    private fun LinearLayout.button(label: String, onClick: () -> Unit) {
+        addView(
+            Button(this@SettingsActivity).apply {
+                text = label
+                isAllCaps = false
+                textSize = 12f
+                setOnClickListener { onClick() }
+            },
+        )
+    }
+
+    private fun openBatterySettings() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        if (pm.isIgnoringBatteryOptimizations(packageName)) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                /* noop */
+            }
+            return
+        }
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                /* noop */
+            }
+        }
+    }
+}

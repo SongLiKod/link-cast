@@ -67,6 +67,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var tvSharingBanner: TextView
     private var danmakuEnabled = true
     private lateinit var ivCapturePreview: ImageView
+    private lateinit var tvParams: TextView
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -133,6 +134,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvDanmakuFeed = findViewById(R.id.tvDanmakuFeed)
         tvSharingBanner = findViewById(R.id.tvSharingBanner)
         ivCapturePreview = findViewById(R.id.ivCapturePreview)
+        tvParams = findViewById(R.id.tvParams)
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
@@ -151,7 +153,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             refreshA11yButton()
             ControlInjector.openSettings(this)
         }
-        findViewById<Button>(R.id.btnBackground).setOnClickListener { showBackgroundSettings() }
+        findViewById<Button>(R.id.btnBackground).setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
         findViewById<Button>(R.id.btnJoin).setOnClickListener { startViewer(etJoin.text.toString()) }
         findViewById<Button>(R.id.btnScan).setOnClickListener {
             if (CastEngine.isRunning()) {
@@ -218,7 +222,27 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onResume() {
         super.onResume()
         refreshA11yButton()
+        refreshParamsSummary()
         if (CastEngine.isRunning()) CastOverlay.show(this)
+    }
+
+    /** 首页显示当前投屏参数（在「投屏设置」里改完返回后自动刷新） */
+    private fun refreshParamsSummary() {
+        cbSystemAudio.isChecked = prefs.getBoolean("systemAudio", true)
+        val quality = when (prefs.getString("castQuality", "auto")) {
+            "smooth" -> "流畅 720p"
+            "hd" -> "高清 1080p"
+            "uhd" -> "超清 1440p"
+            else -> "自动 1080p"
+        }
+        val fps = prefs.getString("castFps", "30") ?: "30"
+        val codec = when (prefs.getString("castCodec", "auto")) {
+            "h264" -> "H.264"
+            "vp8" -> "VP8"
+            else -> "自动编码"
+        }
+        val transport = if (prefs.getString("castTransport", "auto") == "relay") "仅中继" else "自动直连"
+        tvParams.text = "当前参数：$quality · ${fps}fps · $codec · $transport（点「投屏设置」修改）"
     }
 
     override fun onStop() {
@@ -252,7 +276,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             return
         }
         prefs.edit().putString("joinInput", raw.trim()).apply()
-        val intent = Intent(this, ViewerActivity::class.java)
+        // 设置里选了「网页兼容」内核时，直接用 WebView 打开接收页（Chrome 的 WebRTC 实现）
+        val webKernel = prefs.getString("viewerEngine", "native") == "web"
+        val intent = if (webKernel) {
+            Intent(this, WebViewerActivity::class.java)
+        } else {
+            Intent(this, ViewerActivity::class.java)
+        }
             .putExtra(ViewerActivity.EXTRA_HOST, target.host)
             .putExtra(ViewerActivity.EXTRA_CODE, target.code)
             .putExtra(ViewerActivity.EXTRA_TOKEN, target.token)
@@ -376,68 +406,6 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 /* noop */
             }
         }
-    }
-
-    private fun showBackgroundSettings() {
-        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val overlayPermission = CastOverlay.canDraw(this)
-        val battery = pm.isIgnoringBatteryOptimizations(packageName)
-        val modeLabel = CastOverlay.modeLabel(this)
-        val smooth = prefs.getString("castQuality", "hd") == "smooth"
-        AlertDialog.Builder(this)
-            .setTitle("投屏设置（画质 / 后台 / 悬浮提示）")
-            .setMessage(
-                "画面质量：${if (smooth) "流畅优先（720p / 30fps）" else "清晰优先（1080p / 30fps）"}\n" +
-                    "悬浮共享提示：$modeLabel\n" +
-                    "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
-                    "画质档位在下次开始投屏时生效；网络差/手机较旧建议选流畅优先。\n" +
-                    "悬浮提示说明：Android 只允许用 FLAG_SECURE 把窗口从录制中剔除，被剔除的区域在观看端必然是黑色，" +
-                    "无法既本机可见又完全不影响画面，默认关闭。",
-            )
-            .setItems(
-                arrayOf(
-                    if (smooth) "切换为清晰优先（1080p）" else "切换为流畅优先（720p，更顺滑）",
-                    "切换悬浮提示样式（关闭 / 小圆点 / 文字条）",
-                    "允许忽略电池优化",
-                    "打开应用系统设置",
-                    if (overlayPermission) "重新授予悬浮窗权限" else "授予悬浮窗权限",
-                ),
-            ) { _, which ->
-                when (which) {
-                    0 -> {
-                        val next = if (smooth) "hd" else "smooth"
-                        prefs.edit().putString("castQuality", next).apply()
-                        Toast.makeText(
-                            this,
-                            if (next == "smooth") "已设为流畅优先，下次投屏生效" else "已设为清晰优先，下次投屏生效",
-                            Toast.LENGTH_LONG,
-                        ).show()
-                    }
-
-                    1 -> {
-                        val next = when (CastOverlay.mode(this)) {
-                            CastOverlay.MODE_OFF -> CastOverlay.MODE_DOT
-                            CastOverlay.MODE_DOT -> CastOverlay.MODE_FULL
-                            else -> CastOverlay.MODE_OFF
-                        }
-                        if (next != CastOverlay.MODE_OFF && !overlayPermission) {
-                            CastOverlay.requestPermission(this)
-                        } else {
-                            CastOverlay.setMode(this, next)
-                            Toast.makeText(this, "悬浮提示：" + CastOverlay.modeLabel(this), Toast.LENGTH_LONG).show()
-                        }
-                    }
-
-                    2 -> openBatterySettings()
-                    3 -> startActivity(
-                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
-                    )
-
-                    4 -> CastOverlay.requestPermission(this)
-                }
-            }
-            .setPositiveButton("关闭", null)
-            .show()
     }
 
     private fun startShareFlow() {

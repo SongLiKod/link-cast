@@ -157,6 +157,15 @@
                     android:textColor="@color/lc_info"
                     android:textSize="11sp" />
 
+                <TextView
+                    android:id="@+id/tvParams"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="当前参数："
+                    android:textColor="@color/lc_text2"
+                    android:textSize="11sp" />
+
                 <Button
                     android:id="@+id/btnBackground"
                     android:layout_width="match_parent"

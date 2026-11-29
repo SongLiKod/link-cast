@@ -292,10 +292,10 @@ object CastEngine {
             val screenCapturer = ScreenCapturerAndroid(permIntent, projectionCallback)
             capturer = screenCapturer
             screenCapturer.initialize(textureHelper, ctx.applicationContext, videoSource!!.capturerObserver)
-            screenCapturer.startCapture(w, h, 30)
-            // 关键：限制源的输出帧率。高刷屏（90/120Hz）会给编码器灌 90~120fps，
-            // 直接把编码线程打满，表现为画面一顿一顿；这里统一压到 30fps。
-            runCatching { videoSource?.adaptOutputFormat(w, h, 30) }
+            val q0 = quality(ctx)
+            screenCapturer.startCapture(w, h, q0.fps)
+            // 限制源的输出帧率：高刷屏（90/120Hz）会给编码器灌 90~120fps，把编码线程打满
+            runCatching { videoSource?.adaptOutputFormat(w, h, q0.fps) }
             projection = screenCapturer.mediaProjection
             SystemAudioCapture.configure(projection, wantSystemAudio)
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
@@ -414,13 +414,29 @@ object CastEngine {
         CastOverlay.show(ctx)
     }
 
-    /** 采集分辨率：取当前显示尺寸，长边封顶（清晰优先 1920 / 流畅优先 1280） */
+    /** 画质档位 + 帧率 + 编码 + 传输：与 Web/Windows 发送端对齐 */
+    private data class Quality(val maxLongSide: Int, val fps: Int, val maxKbps: Int)
+
+    private fun prefs(ctx: Context) = ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
+
+    private fun quality(ctx: Context): Quality {
+        val p = prefs(ctx)
+        val fps = p.getString("castFps", "30")?.toIntOrNull()?.coerceIn(15, 60) ?: 30
+        return when (p.getString("castQuality", "auto")) {
+            "smooth" -> Quality(1280, fps, 2500)
+            "hd" -> Quality(1920, fps, 8000)
+            "uhd" -> Quality(2560, fps, 12000)
+            else -> Quality(1920, fps, 6000)
+        }
+    }
+
+    /** 采集分辨率：取当前显示尺寸，长边按画质档位封顶 */
     private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
         val dm = ctx.resources.displayMetrics
         var w = dm.widthPixels and 1.inv()
         var h = dm.heightPixels and 1.inv()
         val longSide = maxOf(w, h)
-        val cap = maxLongSide(ctx)
+        val cap = quality(ctx).maxLongSide
         if (longSide > cap) {
             val scale = cap.toFloat() / longSide
             w = (w * scale).toInt() and 1.inv()
@@ -430,14 +446,6 @@ object CastEngine {
         if (h <= 0) h = 1280
         return w to h
     }
-
-    /** 画质档位：hd=清晰优先(长边 1920)，smooth=流畅优先(长边 1280) */
-    private fun maxLongSide(ctx: Context): Int =
-        if (ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
-                .getString("castQuality", "hd") == "smooth"
-        ) 1280 else 1920
-
-    private fun isSmoothQuality(ctx: Context): Boolean = maxLongSide(ctx) < 1920
 
     /**
      * 屏幕旋转/分屏时调整采集分辨率（§7.3.2）。
@@ -806,9 +814,16 @@ object CastEngine {
     private fun createPcAndOffer(peerId: String) {
         val f = factory ?: return
         val track = videoTrack ?: return
+        val ctx = appCtx ?: return
+        val p = prefs(ctx)
         val cfg = PeerConnection.RTCConfiguration(iceServers).apply {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
+            // 屏幕共享：给一个最低码率，避免自适应把画面压到糊/卡
+            screencastMinBitrate = 200_000
+            if (p.getString("castTransport", "auto") == "relay") {
+                iceTransportsType = PeerConnection.IceTransportsType.RELAY
+            }
         }
         val pc = f.createPeerConnection(cfg, pcObserver(peerId)) ?: run {
             log("创建 PeerConnection 失败")
@@ -832,6 +847,8 @@ object CastEngine {
         pc.addTrack(track, listOf(STREAM_ID))?.let { senders[peerId] = it }
         // 系统声音：与画面同流，接收页 <video> 同时拿到 audio 轨
         audioTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
+        // 指定编码（仅影响 offer，不影响其他会话）
+        applyCodecPreference(pc)
 
         pc.createOffer(object : SdpObserver {
             override fun onCreateSuccess(desc: SessionDescription) {
@@ -874,24 +891,48 @@ object CastEngine {
     private fun applySenderParams(peerId: String) {
         val sender = senders[peerId] ?: return
         val ctx = appCtx ?: return
-        val maxKbps = if (isSmoothQuality(ctx)) 1800 else 4000
+        val q = quality(ctx)
         try {
             val params = sender.parameters ?: return
             params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
             for (enc in params.encodings) {
-                enc.maxFramerate = 30
-                enc.maxBitrateBps = maxKbps * 1000
+                enc.maxFramerate = q.fps
+                enc.maxBitrateBps = q.maxKbps * 1000
                 enc.minBitrateBps = 300 * 1000
                 enc.networkPriority = 1
             }
             val ok = sender.setParameters(params)
             log(
-                if (ok) "[$peerId] 编码参数已优化：30fps / 上限 ${maxKbps}kbps / 帧率优先"
+                if (ok) "[$peerId] 编码参数：${q.fps}fps / 上限 ${q.maxKbps}kbps / 帧率优先"
                 else "[$peerId] 编码参数被拒绝（继续使用默认值）",
             )
         } catch (t: Throwable) {
             log("[$peerId] 编码参数设置失败: ${t.message}")
         }
+    }
+
+    /** 按设置把 offer 的编解码限制为 H.264 / VP8（不设置则保持自动） */
+    private fun applyCodecPreference(pc: PeerConnection) {
+        val ctx = appCtx ?: return
+        val want = when (prefs(ctx).getString("castCodec", "auto")) {
+            "h264" -> "H264"
+            "vp8" -> "VP8"
+            else -> return
+        }
+        val caps = runCatching {
+            factory?.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        }.getOrNull() ?: return
+        val filtered = (caps.codecs ?: emptyList()).filter { (it.name ?: "").equals(want, ignoreCase = true) }
+        if (filtered.isEmpty()) {
+            log("本机不支持指定编码 $want，继续自动选择")
+            return
+        }
+        for (t in pc.getTransceivers()) {
+            if (t.isStopped) continue
+            if (t.mediaType != org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) continue
+            runCatching { t.setCodecPreferences(filtered) }
+        }
+        log("已指定视频编码 $want")
     }
 
     /** answer 就绪后补投此前缓存的远端候选 */

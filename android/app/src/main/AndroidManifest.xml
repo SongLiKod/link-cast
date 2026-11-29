@@ -62,6 +62,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
             android:theme="@style/Theme.LinkCast.Viewer" />
 
+        <!-- 投屏参数与传输设置 -->
+        <activity
+            android:name=".SettingsActivity"
+            android:exported="false"
+            android:label="投屏设置"
+            android:parentActivityName=".MainActivity" />
+
         <service
             android:name=".ScreenShareService"
             android:exported="false"

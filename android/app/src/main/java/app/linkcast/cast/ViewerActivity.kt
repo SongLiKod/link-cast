@@ -95,9 +95,17 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
                     lastWatchdogLogAt = now
                     appendLog("已连接但未收到可渲染帧（检查发送端采集/编码）")
                 }
-                if (!webHintShown && now - noFrameSince > 12_000) {
+                if (!webHintShown && now - noFrameSince > 10_000) {
                     webHintShown = true
-                    Toast.makeText(this@ViewerActivity, "画面异常？点右上角 🌐 用网页内核观看", Toast.LENGTH_LONG).show()
+                    AlertDialog.Builder(this@ViewerActivity)
+                        .setTitle("原生内核没有画面")
+                        .setMessage(
+                            "已经连接，但 10 秒内没有渲染出画面。\n\n" +
+                                "可以改用「网页内核」观看 —— 它用的是和电脑网页端完全相同的 WebRTC 解码路径。",
+                        )
+                        .setPositiveButton("切换网页内核") { _, _ -> openWebKernel() }
+                        .setNegativeButton("继续等待", null)
+                        .show()
                 }
                 // 渲染器可能在后台重建过 Surface：前两次补挂尝试恢复，之后交给引擎重建会话
                 if (watchdogReattaches < 2) {
@@ -188,19 +196,7 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnViewerExit).setOnClickListener { finish() }
         // 网页内核观看：用 Chrome 的 WebRTC 实现加载 Web 接收页，绕开原生解码器
-        findViewById<Button>(R.id.btnViewerWeb).setOnClickListener {
-            val host = joinHost
-            if (host.isEmpty()) {
-                Toast.makeText(this, "还没有房间参数，无法用网页内核打开", Toast.LENGTH_SHORT).show()
-                return@setOnClickListener
-            }
-            startActivity(
-                Intent(this, WebViewerActivity::class.java)
-                    .putExtra(EXTRA_HOST, host)
-                    .putExtra(EXTRA_CODE, joinCode)
-                    .putExtra(EXTRA_TOKEN, joinToken),
-            )
-        }
+        findViewById<Button>(R.id.btnViewerWeb).setOnClickListener { openWebKernel() }
         btnMute.setOnClickListener {
             muted = !muted
             ViewerEngine.muteAudio(muted)
@@ -327,6 +323,25 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         runCatching { t.addSink(renderer) }
         runCatching { t.removeSink(frameCounter) }
         runCatching { t.addSink(frameCounter) }
+    }
+
+    /** 切到网页内核：先释放原生会话（避免同一设备在房间里重复占位），再打开 WebView 观看页 */
+    private fun openWebKernel() {
+        val host = joinHost
+        if (host.isEmpty()) {
+            Toast.makeText(this, "还没有房间参数，无法用网页内核打开", Toast.LENGTH_SHORT).show()
+            return
+        }
+        ending = true
+        ViewerEngine.listener = null
+        ViewerEngine.stop()
+        finish()
+        startActivity(
+            Intent(this, WebViewerActivity::class.java)
+                .putExtra(EXTRA_HOST, host)
+                .putExtra(EXTRA_CODE, joinCode)
+                .putExtra(EXTRA_TOKEN, joinToken),
+        )
     }
 
     // ---------- ViewerEngine.Listener ----------
