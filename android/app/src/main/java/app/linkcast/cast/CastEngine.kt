@@ -112,6 +112,9 @@ object CastEngine {
     /** 当前采集分辨率（横竖屏切换时驱动 changeCaptureFormat） */
     private var captureW = 0
     private var captureH = 0
+    private var pendingCaptureW = 0
+    private var pendingCaptureH = 0
+    private var stableSizeTicks = 0
 
     private fun log(line: String) {
         main.post { listener?.onLog(line) }
@@ -269,6 +272,9 @@ object CastEngine {
         turnAvailable = false
         captureW = 0
         captureH = 0
+        pendingCaptureW = 0
+        pendingCaptureH = 0
+        stableSizeTicks = 0
         wantSystemAudio = false
     }
 
@@ -296,14 +302,29 @@ object CastEngine {
         val ctx = appCtx ?: return
         if (!running || capturer == null) return
         val (w, h) = computeCaptureSize(ctx)
-        if (w == captureW && h == captureH) return
-        captureW = w
-        captureH = h
+        if (w == captureW && h == captureH) {
+            stableSizeTicks = 0
+            return
+        }
+        // 视频全屏/横竖屏切换时 displayMetrics 会短暂抖动，连续两秒稳定后再改，
+        // 避免反复 changeCaptureFormat 导致画面中断。
+        if (w != pendingCaptureW || h != pendingCaptureH) {
+            pendingCaptureW = w
+            pendingCaptureH = h
+            stableSizeTicks = 1
+            return
+        }
+        stableSizeTicks++
+        if (stableSizeTicks < 2) return
         try {
             capturer?.changeCaptureFormat(w, h, 30)
+            captureW = w
+            captureH = h
+            stableSizeTicks = 0
             log("屏幕方向变化，采集分辨率调整为 ${w}x${h}")
         } catch (e: Exception) {
-            log("采集分辨率调整失败: ${e.message}")
+            stableSizeTicks = 0
+            log("采集分辨率调整失败（保持原分辨率）: ${e.message}")
         }
     }
 

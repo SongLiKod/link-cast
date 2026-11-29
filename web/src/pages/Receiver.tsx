@@ -425,6 +425,23 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
   }, []);
 
+  // 手机浏览器进入全屏/横竖屏切换后，浏览器可能暂停 video；主动恢复播放，避免“黑屏像断开”
+  useEffect(() => {
+    const resume = () => {
+      const video = videoRef.current;
+      if (video && video.srcObject && video.paused) void video.play().catch(() => undefined);
+    };
+    if (isFs) resume();
+    document.addEventListener("visibilitychange", resume);
+    window.addEventListener("resize", resume);
+    window.addEventListener("orientationchange", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      window.removeEventListener("resize", resume);
+      window.removeEventListener("orientationchange", resume);
+    };
+  }, [isFs]);
+
   // 记录屏幕方向（手机旋转/锁定后更新按钮高亮）
   useEffect(() => {
     const update = () => setOrientation(window.innerHeight > window.innerWidth ? "portrait" : "landscape");
