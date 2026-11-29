@@ -53,7 +53,7 @@
             android:name=".ViewerActivity"
             android:exported="false"
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
-            android:theme="@style/Theme.LinkCast" />
+            android:theme="@style/Theme.LinkCast.Viewer" />
 
         <service
             android:name=".ScreenShareService"

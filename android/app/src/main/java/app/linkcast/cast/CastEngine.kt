@@ -341,7 +341,9 @@ object CastEngine {
     private fun initFactory(ctx: Context) {
         WebRtcCore.ensure(ctx)
         eglBase = EglBase.create()
-        val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, true)
+        // H.264 只开放 baseline/CBP（关闭 High profile）：部分机型的硬件解码器
+        // 不接受 High profile，会表现为"已连接但一直黑屏"。baseline 全平台可解。
+        val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, false)
         val decoder = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
         val builder = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoder)

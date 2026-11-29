@@ -1,8 +1,13 @@
 package app.linkcast.cast
 
+import android.graphics.Color
+import android.graphics.drawable.ColorDrawable
 import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.text.InputType
 import android.util.Log
+import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
@@ -14,9 +19,9 @@ import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import org.webrtc.EglBase
 import org.webrtc.RendererCommon
 import org.webrtc.SurfaceViewRenderer
+import org.webrtc.VideoSink
 import org.webrtc.VideoTrack
 import java.util.ArrayDeque
 import java.util.Locale
@@ -43,16 +48,74 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private var danmakuEnabled = true
     private var danmakuShow = true
 
-    private var eglBase: EglBase? = null
     private var track: VideoTrack? = null
     private var muted = false
     private var ending = false
     private var pwdDialog: AlertDialog? = null
     private var roomLabel = ""
 
+    /** 渲染器实际收到的帧数：用于区分“没有视频数据”和“有数据但没画出来” */
+    @Volatile
+    private var renderedFrames = 0
+    private var lastWatchdogLogAt = 0L
+    private var watchdogReattaches = 0
+    private var lastSeenFrames = -1
+    private var stalledSince = 0L
+    private val ui = Handler(Looper.getMainLooper())
+
+    private val frameCounter = VideoSink {
+        renderedFrames++
+        if (renderedFrames == 1) {
+            ui.post {
+                appendLog("首帧已到达并开始渲染")
+                tvStatus.visibility = View.GONE
+            }
+        }
+    }
+
+    private val frameWatchdog = object : Runnable {
+        override fun run() {
+            if (!ViewerEngine.isRunning()) return
+            val t = track
+            if (t == null) {
+                ui.postDelayed(this, 3000)
+                return
+            }
+            val now = System.currentTimeMillis()
+            val frames = renderedFrames
+            if (frames == 0) {
+                if (now - lastWatchdogLogAt > 5000) {
+                    lastWatchdogLogAt = now
+                    appendLog("已连接但未收到可渲染帧（检查发送端采集/编码）")
+                }
+                // 渲染器可能在后台重建过 Surface：前两次补挂尝试恢复，之后交给引擎重建会话
+                if (watchdogReattaches < 2) {
+                    watchdogReattaches++
+                    reattachSink()
+                }
+            } else if (frames == lastSeenFrames) {
+                // 画面卡住：连续一段时间没有任何新帧
+                if (stalledSince == 0L) {
+                    stalledSince = now
+                } else if (now - stalledSince > 12_000 && watchdogReattaches < 3) {
+                    watchdogReattaches++
+                    stalledSince = 0L
+                    appendLog("画面 12 秒无新帧，重新挂载渲染管线")
+                    reattachSink()
+                }
+            } else {
+                stalledSince = 0L
+            }
+            lastSeenFrames = frames
+            ui.postDelayed(this, 4000)
+        }
+    }
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_viewer)
+        // 黑色窗口背景：Surface 重建的瞬间不会闪出主题的浅色底（白屏）
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         window.statusBarColor = android.graphics.Color.BLACK
         window.navigationBarColor = android.graphics.Color.BLACK
@@ -81,11 +144,35 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         }
         renderDanmakuState()
 
-        eglBase = EglBase.create()
-        renderer.init(eglBase!!.eglBaseContext, null)
+        // 加入超时等状态时，点一下状态文字即可重试
+        tvStatus.setOnClickListener { ViewerEngine.retryJoin() }
+
+        // 渲染器与解码器共用同一个 EglBase（由 ViewerEngine 持有，不随 Activity 释放）
+        val egl = ViewerEngine.eglBase()
+        renderer.init(egl.eglBaseContext, null)
         renderer.setEnableHardwareScaler(true)
         renderer.setScalingType(RendererCommon.ScalingType.SCALE_ASPECT_FIT)
         renderer.setMirror(false)
+        renderer.visibility = View.VISIBLE
+        renderer.holder.addCallback(
+            object : SurfaceHolder.Callback {
+                override fun surfaceCreated(holder: SurfaceHolder) {
+                    appendLog("Surface 已创建（重新挂载渲染）")
+                    // 从后台/全屏返回时 Surface 会重建，此时补挂一次确保画面立刻回来
+                    if (track != null) reattachSink()
+                }
+
+                override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+                    Log.d("LinkCastViewer", "surface ${width}x$height")
+                }
+
+                override fun surfaceDestroyed(holder: SurfaceHolder) {
+                    appendLog("Surface 已销毁（进入后台或切屏）")
+                }
+            },
+        )
+        ui.removeCallbacks(frameWatchdog)
+        ui.postDelayed(frameWatchdog, 5000)
 
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnViewerExit).setOnClickListener { finish() }
@@ -126,7 +213,6 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             token,
             null,
             intent.getStringExtra(EXTRA_DEVICE_NAME) ?: "Android 观看端",
-            eglBase!!.eglBaseContext,
         )
         hideSystemBars()
     }
@@ -136,6 +222,13 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         if (hasFocus) hideSystemBars()
     }
 
+    override fun onResume() {
+        super.onResume()
+        hideSystemBars()
+        // 回到前台：Surface 可能刚重建，补挂一次渲染器
+        if (track != null && renderedFrames == 0) reattachSink()
+    }
+
     private fun hideSystemBars() {
         WindowInsetsControllerCompat(window, window.decorView).apply {
             hide(WindowInsetsCompat.Type.systemBars())
@@ -143,23 +236,55 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        // 观看端独占设备身份与信令连接：退到后台即结束，避免与发送端互相顶号
-        if (!isChangingConfigurations) finish()
-    }
-
     override fun onDestroy() {
+        ui.removeCallbacksAndMessages(null)
+        // 顺序很重要：先摘掉渲染器（主线程），再停引擎、最后释放渲染器
+        detachSink()
         ViewerEngine.listener = null
         ViewerEngine.stop()
-        track?.removeSink(renderer)
-        track = null
-        renderer.release()
-        runCatching { eglBase?.release() }
-        eglBase = null
+        runCatching { renderer.release() }
         pwdDialog?.dismiss()
         pwdDialog = null
         super.onDestroy()
+    }
+
+    /** 挂载远端视频轨（渲染器 + 帧计数） */
+    private fun attachSink(t: VideoTrack) {
+        if (track !== t) {
+            detachSink()
+            track = t
+        }
+        // removeSink 后再 addSink 是幂等的，可强制渲染器重建内部管线
+        runCatching { t.removeSink(renderer) }
+        runCatching { t.addSink(renderer) }
+        runCatching { t.removeSink(frameCounter) }
+        runCatching { t.addSink(frameCounter) }
+        renderer.visibility = View.VISIBLE
+        tvStatus.visibility = View.GONE
+        watchdogReattaches = 0
+        lastSeenFrames = -1
+        stalledSince = 0L
+        ui.removeCallbacks(frameWatchdog)
+        ui.postDelayed(frameWatchdog, 5000)
+    }
+
+    private fun detachSink() {
+        val t = track
+        if (t != null) {
+            runCatching { t.removeSink(renderer) }
+            runCatching { t.removeSink(frameCounter) }
+        }
+        renderedFrames = 0
+    }
+
+    /** Surface 重建/长时间无帧时重新挂载，触发渲染管线重新初始化 */
+    private fun reattachSink() {
+        val t = track ?: return
+        renderedFrames = 0
+        runCatching { t.removeSink(renderer) }
+        runCatching { t.addSink(renderer) }
+        runCatching { t.removeSink(frameCounter) }
+        runCatching { t.addSink(frameCounter) }
     }
 
     // ---------- ViewerEngine.Listener ----------
@@ -194,18 +319,18 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     }
 
     override fun onVideoTrack(track: VideoTrack?) {
-        if (this.track === track) return
-        this.track?.removeSink(renderer)
-        this.track = track
-        if (track != null) {
-            track.addSink(renderer)
-            renderer.visibility = View.VISIBLE
-            tvStatus.visibility = View.GONE
-        } else {
-            renderer.visibility = View.INVISIBLE
+        if (track == null) {
+            if (this.track == null) return
+            detachSink()
+            this.track = null
+            // 不隐藏 SurfaceView：隐藏会销毁 Surface，重新显示时必然先黑/白
             tvStatus.text = "等待发送端画面…"
             tvStatus.visibility = View.VISIBLE
+            return
         }
+        if (this.track === track) return
+        attachSink(track)
+        appendLog("已挂载远端视频轨")
     }
 
     override fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int) {
@@ -271,10 +396,12 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         finish()
     }
 
-    override fun onLog(line: String) {
+    override fun onLog(line: String) = appendLog(line)
+
+    private fun appendLog(line: String) {
         Log.d("LinkCastViewer", line)
         logLines.addLast(line)
-        while (logLines.size > 4) logLines.removeFirst()
+        while (logLines.size > 6) logLines.removeFirst()
         tvViewerLog.text = logLines.joinToString("\n")
     }
 

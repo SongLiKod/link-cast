@@ -37,8 +37,8 @@ object Msg {
             .put("platform", "android")
             .put("role", "sender")
             .put("deviceName", deviceName)
-            .put("version", "0.2.3")
-            .put("build", 6)
+            .put("version", "0.2.4")
+            .put("build", 7)
             .put(
                 "capture",
                 JSONObject()
@@ -85,8 +85,8 @@ object Msg {
             .put("platform", "android")
             .put("role", "receiver")
             .put("deviceName", deviceName)
-            .put("version", "0.2.3")
-            .put("build", 6)
+            .put("version", "0.2.4")
+            .put("build", 7)
             .put(
                 "capture",
                 JSONObject()

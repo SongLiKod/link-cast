@@ -48,11 +48,21 @@ object ViewerEngine {
 
     private val main = Handler(Looper.getMainLooper())
     private var appCtx: Context? = null
-    private var eglContext: EglBase.Context? = null
+    /**
+     * 进程内共享的 EglBase：渲染器与解码器必须使用同一个 EGL 上下文，
+     * 且不能随 Activity 销毁而释放（否则下次进入会用到已释放的上下文导致黑屏）。
+     */
+    private var sharedEgl: EglBase? = null
     private var factory: PeerConnectionFactory? = null
     private var signaling: SignalingClient? = null
     private var pc: PeerConnection? = null
     private var videoTrack: VideoTrack? = null
+
+    /** 连接建立后仍收不到视频帧时的自愈：请求发送端重建会话以触发关键帧 */
+    private var connectedSince = 0L
+    private var lastDecodedFrames = -1L
+    private var noFrameRecoveries = 0
+    private var lastRecoveryAt = 0L
 
     private var running = false
     private var host = ""
@@ -88,6 +98,34 @@ object ViewerEngine {
 
     fun isRunning(): Boolean = running
 
+    /** 共享 EGL 上下文（渲染器与解码器共用，进程内只创建一次） */
+    @Synchronized
+    fun eglBase(): EglBase {
+        sharedEgl?.let { return it }
+        val created = EglBase.create()
+        sharedEgl = created
+        return created
+    }
+
+    /** 复用 PeerConnectionFactory，避免观看结束/返回时在主线程销毁导致卡死 */
+    @Synchronized
+    private fun ensureFactory(ctx: Context): PeerConnectionFactory? {
+        factory?.let { return it }
+        return try {
+            WebRtcCore.ensure(ctx)
+            val eglCtx = eglBase().eglBaseContext
+            val created = PeerConnectionFactory.builder()
+                .setVideoEncoderFactory(DefaultVideoEncoderFactory(eglCtx, true, true))
+                .setVideoDecoderFactory(DefaultVideoDecoderFactory(eglCtx))
+                .createPeerConnectionFactory()
+            factory = created
+            created
+        } catch (ex: Exception) {
+            log("WebRTC 初始化失败: ${ex.message}")
+            null
+        }
+    }
+
     @Synchronized
     fun start(
         ctx: Context,
@@ -96,7 +134,6 @@ object ViewerEngine {
         token: String?,
         pwd: String?,
         name: String,
-        egl: EglBase.Context,
     ) {
         if (running) stop()
         appCtx = ctx.applicationContext
@@ -105,7 +142,6 @@ object ViewerEngine {
         qrToken = token?.trim()?.takeIf { it.isNotEmpty() }
         password = pwd
         deviceName = name
-        eglContext = egl
         relayTried = false
         remoteId = null
         pendingApproval = false
@@ -114,21 +150,16 @@ object ViewerEngine {
         recvCandidates = 0
         lastBytes = -1L
         lastTs = 0L
+        connectedSince = 0L
+        lastDecodedFrames = -1L
+        noFrameRecoveries = 0
+        lastRecoveryAt = 0L
         running = true
 
         iceServers.clear()
         iceServers.add(PeerConnection.IceServer.builder("stun:stun.l.google.com:19302").createIceServer())
 
-        try {
-            WebRtcCore.ensure(ctx)
-            val e = DefaultVideoEncoderFactory(egl, true, true)
-            val d = DefaultVideoDecoderFactory(egl)
-            factory = PeerConnectionFactory.builder()
-                .setVideoEncoderFactory(e)
-                .setVideoDecoderFactory(d)
-                .createPeerConnectionFactory()
-        } catch (ex: Exception) {
-            log("WebRTC 初始化失败: ${ex.message}")
+        if (ensureFactory(ctx) == null) {
             running = false
             main.post { listener?.onEnded("WebRTC 初始化失败") }
             return
@@ -153,8 +184,9 @@ object ViewerEngine {
         teardownPc()
         runCatching { signaling?.close() }
         signaling = null
-        runCatching { factory?.dispose() }
-        factory = null
+        // 注意：不销毁 PeerConnectionFactory / EglBase。
+        // 在返回键退出时于主线程 dispose 会阻塞 UI（表现为白屏卡死），
+        // 而工厂本身很轻，留到进程结束由系统回收即可。
         pendingIce.clear()
         relayTried = false
         remoteId = null
@@ -164,6 +196,10 @@ object ViewerEngine {
         recvCandidates = 0
         lastBytes = -1L
         lastTs = 0L
+        connectedSince = 0L
+        lastDecodedFrames = -1L
+        noFrameRecoveries = 0
+        lastRecoveryAt = 0L
         main.post { listener?.onVideoTrack(null) }
         state("closed", "已退出观看")
         log("观看已停止")
@@ -171,6 +207,13 @@ object ViewerEngine {
 
     fun submitPassword(pwd: String) {
         password = pwd
+        join()
+    }
+
+    /** 加入超时后手动重试（界面点击状态文字可触发） */
+    fun retryJoin() {
+        if (!running) return
+        log("手动重试加入房间")
         join()
     }
 
@@ -485,10 +528,14 @@ object ViewerEngine {
                 when (newState) {
                     PeerConnection.PeerConnectionState.CONNECTED -> {
                         relayTried = false
+                        if (connectedSince == 0L) connectedSince = System.currentTimeMillis()
+                        // onTrack 偶尔会早于渲染器就绪/被漏掉，这里按接收器再兜底挂一次
+                        attachExistingVideoTrack()
                         state("playing", "")
                     }
 
                     PeerConnection.PeerConnectionState.FAILED -> {
+                        connectedSince = 0L
                         if (!running || relayTried) return@post
                         relayTried = true
                         signaling?.send("relay.assign", JSONObject())
@@ -499,8 +546,10 @@ object ViewerEngine {
                         state("reconnecting", "连接中断，正在重建…")
                     }
 
-                    PeerConnection.PeerConnectionState.DISCONNECTED ->
+                    PeerConnection.PeerConnectionState.DISCONNECTED -> {
+                        connectedSince = 0L
                         state("reconnecting", "连接不稳定，正在恢复…")
+                    }
 
                     else -> Unit
                 }
@@ -528,22 +577,41 @@ object ViewerEngine {
     private fun handleRemoteTrack(track: MediaStreamTrack?) {
         if (track is VideoTrack) {
             if (videoTrack === track) return
+            videoTrack = track
+            log("收到远端视频轨")
             main.post {
-                videoTrack = track
+                if (videoTrack !== track) return@post
                 listener?.onVideoTrack(track)
                 state("playing", "")
             }
-            log("收到远端视频轨")
         }
     }
+
+    /** CONNECTED 后按接收器兜底查找视频轨（防止 onTrack 漏发导致永久黑屏） */
+    private fun attachExistingVideoTrack() {
+        val current = pc ?: return
+        if (videoTrack != null) return
+        for (receiver in current.getReceivers()) {
+            val t = receiver.track()
+            if (t is VideoTrack) {
+                log("从接收器补挂视频轨")
+                handleRemoteTrack(t)
+                return
+            }
+        }
+    }
+
+    fun currentVideoTrack(): VideoTrack? = videoTrack
 
     private fun teardownPc() {
         val old = pc
         pc = null
+        connectedSince = 0L
+        lastDecodedFrames = -1L
         if (videoTrack != null) {
             videoTrack = null
-            // 主线程调用，先摘掉渲染器再关闭 PC，避免对已释放轨 removeSink
-            listener?.onVideoTrack(null)
+            // 统一切回主线程，先摘渲染器再关闭 PC
+            main.post { listener?.onVideoTrack(null) }
         }
         pendingIce.clear()
         runCatching { old?.close() }
@@ -558,6 +626,7 @@ object ViewerEngine {
             var rtt = 0
             var w = 0
             var h = 0
+            var decoded = -1L
             for (s in report.statsMap.values) {
                 val m = s.members
                 when (s.type) {
@@ -568,6 +637,8 @@ object ViewerEngine {
                             fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
                             w = (m["frameWidth"] as? Number)?.toInt() ?: 0
                             h = (m["frameHeight"] as? Number)?.toInt() ?: 0
+                            decoded = (m["framesDecoded"] as? Number)?.toLong()
+                                ?: (m["framesReceived"] as? Number)?.toLong() ?: -1L
                         }
                     }
 
@@ -586,8 +657,27 @@ object ViewerEngine {
             }
             lastBytes = bytes
             lastTs = now
+            if (decoded >= 0) lastDecodedFrames = decoded
             main.post { listener?.onStats(kbps, fps, rtt, w, h) }
+            maybeRecoverFromNoFrames(now)
         }
+    }
+
+    /**
+     * 已连接但没有可解码帧时，主动请求发送端重建会话：
+     * 新建 PeerConnection 会让编码器重新输出关键帧，避免"一直黑屏直到发送端自己刷新"。
+     */
+    private fun maybeRecoverFromNoFrames(now: Long) {
+        if (!running || connectedSince == 0L) return
+        if (lastDecodedFrames > 0) return
+        if (now - connectedSince < 6000) return
+        if (noFrameRecoveries >= 2) return
+        if (now - lastRecoveryAt < 12_000) return
+        val peer = remoteId ?: return
+        noFrameRecoveries++
+        lastRecoveryAt = now
+        log("已连接 ${(now - connectedSince) / 1000}s 仍无视频帧，请求发送端重建会话（触发关键帧）")
+        signaling?.send("rtc.restart", JSONObject().put("to", peer).put("reason", "no_frames"))
     }
 
     private fun endWith(reason: String) {
