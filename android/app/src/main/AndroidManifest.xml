@@ -55,6 +55,13 @@
             android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
             android:theme="@style/Theme.LinkCast.Viewer" />
 
+        <!-- 网页内核观看（兜底，使用 Chrome 的 WebRTC 实现） -->
+        <activity
+            android:name=".WebViewerActivity"
+            android:exported="false"
+            android:configChanges="orientation|screenSize|keyboardHidden|smallestScreenSize|screenLayout"
+            android:theme="@style/Theme.LinkCast.Viewer" />
+
         <service
             android:name=".ScreenShareService"
             android:exported="false"

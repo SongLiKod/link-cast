@@ -388,13 +388,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .setMessage(
                 "悬浮共享提示：$modeLabel\n" +
                     "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
-                    "悬浮提示靠 FLAG_SECURE 从录制中剔除，剔除的区域在观看端是黑色。" +
-                    "「小圆点」只有一个小黑点，几乎看不见；「完整文字条」会挡住一块画面。\n\n" +
-                    "后台白名单可降低视频全屏/切后台时被系统回收的概率。",
+                    "说明：Android 只允许用 FLAG_SECURE 把窗口从录制中剔除，被剔除的区域在观看端必然是黑色，" +
+                    "无法既本机可见又完全不影响画面。默认关闭；需要时可选小圆点或文字条。\n" +
+                    "关闭后投屏状态可在通知栏和本页顶部横幅确认。",
             )
             .setItems(
                 arrayOf(
-                    "切换悬浮提示样式（小圆点 / 文字条 / 关闭）",
+                    "切换悬浮提示样式（关闭 / 小圆点 / 文字条）",
                     "允许忽略电池优化",
                     "打开应用系统设置",
                     if (overlayPermission) "重新授予悬浮窗权限" else "授予悬浮窗权限",
@@ -402,19 +402,19 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             ) { _, which ->
                 when (which) {
                     0 -> {
-                        if (!overlayPermission) {
+                        val next = when (CastOverlay.mode(this)) {
+                            CastOverlay.MODE_OFF -> CastOverlay.MODE_DOT
+                            CastOverlay.MODE_DOT -> CastOverlay.MODE_FULL
+                            else -> CastOverlay.MODE_OFF
+                        }
+                        if (next != CastOverlay.MODE_OFF && !overlayPermission) {
                             CastOverlay.requestPermission(this)
                         } else {
-                            val next = when (CastOverlay.mode(this)) {
-                                CastOverlay.MODE_DOT -> CastOverlay.MODE_FULL
-                                CastOverlay.MODE_FULL -> CastOverlay.MODE_OFF
-                                else -> CastOverlay.MODE_DOT
-                            }
                             CastOverlay.setMode(this, next)
                             Toast.makeText(
                                 this,
                                 "悬浮提示：" + CastOverlay.modeLabel(this),
-                                Toast.LENGTH_SHORT,
+                                Toast.LENGTH_LONG,
                             ).show()
                         }
                     }

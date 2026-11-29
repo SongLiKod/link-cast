@@ -44,7 +44,8 @@ object CastOverlay {
     fun mode(ctx: Context): String {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         p.getString(KEY_MODE, null)?.let { return it }
-        return if (p.getBoolean(KEY_ENABLED, true)) MODE_DOT else MODE_OFF
+        // 默认关闭：FLAG_SECURE 悬浮窗在观看端必然是一块黑区，默认不打扰观看端
+        return if (p.contains(KEY_ENABLED) && p.getBoolean(KEY_ENABLED, true)) MODE_DOT else MODE_OFF
     }
 
     fun isEnabled(ctx: Context): Boolean = mode(ctx) != MODE_OFF
@@ -64,9 +65,9 @@ object CastOverlay {
     }
 
     fun modeLabel(ctx: Context): String = when (mode(ctx)) {
-        MODE_OFF -> "已关闭"
-        MODE_FULL -> "完整文字条（观看端有黑色遮挡）"
-        else -> "小圆点（几乎不遮挡）"
+        MODE_OFF -> "已关闭（观看端没有任何遮挡）"
+        MODE_FULL -> "完整文字条（观看端会有一块黑色遮挡）"
+        else -> "小圆点（观看端只有一个小黑点）"
     }
 
     fun isShowing(): Boolean = view != null

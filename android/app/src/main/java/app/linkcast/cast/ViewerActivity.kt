@@ -2,6 +2,7 @@ package app.linkcast.cast
 
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
@@ -53,6 +54,10 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private var ending = false
     private var pwdDialog: AlertDialog? = null
     private var roomLabel = ""
+    private var joinHost = ""
+    private var joinCode: String? = null
+    private var joinToken: String? = null
+    private var webHintShown = false
 
     /** 渲染器实际收到的帧数：用于区分“没有视频数据”和“有数据但没画出来” */
     @Volatile
@@ -61,6 +66,7 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private var watchdogReattaches = 0
     private var lastSeenFrames = -1
     private var stalledSince = 0L
+    private var noFrameSince = 0L
     private val ui = Handler(Looper.getMainLooper())
 
     private val frameCounter = VideoSink {
@@ -84,9 +90,14 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             val now = System.currentTimeMillis()
             val frames = renderedFrames
             if (frames == 0) {
+                if (noFrameSince == 0L) noFrameSince = now
                 if (now - lastWatchdogLogAt > 5000) {
                     lastWatchdogLogAt = now
                     appendLog("已连接但未收到可渲染帧（检查发送端采集/编码）")
+                }
+                if (!webHintShown && now - noFrameSince > 12_000) {
+                    webHintShown = true
+                    Toast.makeText(this@ViewerActivity, "画面异常？点右上角 🌐 用网页内核观看", Toast.LENGTH_LONG).show()
                 }
                 // 渲染器可能在后台重建过 Surface：前两次补挂尝试恢复，之后交给引擎重建会话
                 if (watchdogReattaches < 2) {
@@ -176,6 +187,20 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
 
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnViewerExit).setOnClickListener { finish() }
+        // 网页内核观看：用 Chrome 的 WebRTC 实现加载 Web 接收页，绕开原生解码器
+        findViewById<Button>(R.id.btnViewerWeb).setOnClickListener {
+            val host = joinHost
+            if (host.isEmpty()) {
+                Toast.makeText(this, "还没有房间参数，无法用网页内核打开", Toast.LENGTH_SHORT).show()
+                return@setOnClickListener
+            }
+            startActivity(
+                Intent(this, WebViewerActivity::class.java)
+                    .putExtra(EXTRA_HOST, host)
+                    .putExtra(EXTRA_CODE, joinCode)
+                    .putExtra(EXTRA_TOKEN, joinToken),
+            )
+        }
         btnMute.setOnClickListener {
             muted = !muted
             ViewerEngine.muteAudio(muted)
@@ -206,6 +231,9 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         val host = intent.getStringExtra(EXTRA_HOST) ?: ""
         val code = intent.getStringExtra(EXTRA_CODE)
         val token = intent.getStringExtra(EXTRA_TOKEN)
+        joinHost = host
+        joinCode = code
+        joinToken = token
         roomLabel = when {
             !code.isNullOrEmpty() -> "房间 $code"
             !token.isNullOrEmpty() -> "扫码加入"
@@ -274,10 +302,10 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         runCatching { t.removeSink(frameCounter) }
         runCatching { t.addSink(frameCounter) }
         renderer.visibility = View.VISIBLE
-        tvStatus.visibility = View.GONE
         watchdogReattaches = 0
         lastSeenFrames = -1
         stalledSince = 0L
+        noFrameSince = 0L
         ui.removeCallbacks(frameWatchdog)
         ui.postDelayed(frameWatchdog, 5000)
     }
@@ -311,7 +339,8 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         when (state) {
             "playing" -> {
                 if (track != null) {
-                    tvStatus.visibility = View.GONE
+                    // 真正画出第一帧后（frameCounter 回调里）再隐藏提示
+                    if (renderedFrames > 0) tvStatus.visibility = View.GONE
                 } else {
                     tvStatus.text = "等待发送端画面…"
                     tvStatus.visibility = View.VISIBLE
@@ -345,6 +374,9 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         if (this.track === track) return
         attachSink(track)
         appendLog("已挂载远端视频轨")
+        // 状态提示保持可见，直到真的画出第一帧（避免"纯黑屏"看不出是无帧还是没渲染）
+        tvStatus.text = "正在接收画面…"
+        tvStatus.visibility = View.VISIBLE
     }
 
     override fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int, codec: String) {
