@@ -116,6 +116,68 @@ object CastEngine {
     private var pendingCaptureH = 0
     private var stableSizeTicks = 0
 
+    // ---------- 采集画面自检：本机悬浮提示的 FLAG_SECURE 可能让整屏采集变黑 ----------
+    private var probeStartAt = 0L
+    private var lastProbeAt = 0L
+    private var blackProbes = 0
+    private var probeStopped = false
+
+    private val probeSink = org.webrtc.VideoSink { frame -> probeCaptureFrame(frame) }
+
+    private fun probeCaptureFrame(frame: VideoFrame) {
+        if (probeStopped) return
+        val now = System.currentTimeMillis()
+        if (probeStartAt == 0L) probeStartAt = now
+        // 只在开始投屏后的前 30 秒自检（若是遮挡导致的黑屏会立刻出现），避免长期占用开销
+        if (now - probeStartAt > 30_000) {
+            probeStopped = true
+            return
+        }
+        if (now - lastProbeAt < 2500) return
+        lastProbeAt = now
+
+        val mean = runCatching { meanLuma(frame) }.getOrNull() ?: return
+        if (mean <= 4) {
+            blackProbes++
+            if (blackProbes >= 3 && !probeStopped) {
+                probeStopped = true
+                appCtx?.let { CastOverlay.disableByProbe(it) }
+            }
+        } else {
+            blackProbes = 0
+        }
+    }
+
+    /** 稀疏采样 Y 分量求平均亮度（0=全黑） */
+    private fun meanLuma(frame: VideoFrame): Int? {
+        val src = frame.buffer
+        val i420: VideoFrame.I420Buffer = if (src is VideoFrame.I420Buffer) src else src.toI420() ?: return null
+        try {
+            val w = i420.width
+            val h = i420.height
+            if (w <= 0 || h <= 0) return null
+            val stride = i420.strideY
+            val y = i420.dataY
+            val stepX = maxOf(1, w / 24)
+            val stepY = maxOf(1, h / 24)
+            var sum = 0L
+            var n = 0
+            var yy = 0
+            while (yy < h) {
+                var xx = 0
+                while (xx < w) {
+                    sum += (y.get(yy * stride + xx).toInt() and 0xFF).toLong()
+                    n++
+                    xx += stepX
+                }
+                yy += stepY
+            }
+            return if (n == 0) null else (sum / n).toInt()
+        } finally {
+            if (i420 !== src) i420.release()
+        }
+    }
+
     private fun log(line: String) {
         main.post { listener?.onLog(line) }
     }
@@ -193,6 +255,11 @@ object CastEngine {
             SystemAudioCapture.configure(projection, wantSystemAudio)
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
             videoTrack!!.setEnabled(true)
+            runCatching { videoTrack!!.addSink(probeSink) }
+            probeStartAt = System.currentTimeMillis()
+            lastProbeAt = 0L
+            blackProbes = 0
+            probeStopped = false
             log("采集已启动 ${w}x${h}@30fps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
@@ -251,6 +318,7 @@ object CastEngine {
         }
         capturer?.dispose()
         capturer = null
+        runCatching { videoTrack?.removeSink(probeSink) }
         videoTrack?.dispose()
         videoTrack = null
         videoSource?.dispose()

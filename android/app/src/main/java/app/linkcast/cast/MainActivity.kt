@@ -308,7 +308,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     /** 悬浮共享提示只在本机显示（FLAG_SECURE，不进入观看端画面） */
     private fun ensureOverlayThenStart() {
-        if (CastOverlay.canDraw(this)) {
+        if (!CastOverlay.isEnabled(this) || CastOverlay.canDraw(this)) {
             ensureBatteryThenStart()
             return
         }
@@ -364,24 +364,49 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private fun showBackgroundSettings() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
-        val overlay = CastOverlay.canDraw(this)
+        val overlayPermission = CastOverlay.canDraw(this)
+        val overlayOn = CastOverlay.isEnabled(this)
         val battery = pm.isIgnoringBatteryOptimizations(packageName)
+        val overlayState = when {
+            !overlayPermission -> "未授权"
+            overlayOn -> "已开启"
+            else -> "已关闭"
+        }
         AlertDialog.Builder(this)
             .setTitle("后台运行与悬浮提示")
             .setMessage(
-                "悬浮共享提示：${if (overlay) "已开启" else "未开启"}\n" +
+                "悬浮共享提示：$overlayState\n" +
                     "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
-                    "悬浮提示仅本机可见；后台白名单可降低视频全屏/切后台时被系统回收的概率。",
+                    "悬浮提示仅本机可见（不进入观看端画面）。极少数机型开着悬浮提示会让整屏采集变黑，" +
+                    "此时关闭悬浮提示即可恢复画面；后台白名单可降低视频全屏/切后台时被系统回收的概率。",
             )
             .setItems(
-                arrayOf("开启悬浮共享提示（观看端不可见）", "允许忽略电池优化", "打开应用系统设置"),
+                arrayOf(
+                    if (overlayOn) "关闭悬浮共享提示（画面全黑时用）" else "开启悬浮共享提示（观看端不可见）",
+                    "允许忽略电池优化",
+                    "打开应用系统设置",
+                    if (overlayPermission) "重新授予悬浮窗权限" else "授予悬浮窗权限",
+                ),
             ) { _, which ->
                 when (which) {
-                    0 -> CastOverlay.requestPermission(this)
+                    0 -> {
+                        if (overlayOn) {
+                            CastOverlay.setEnabled(this, false)
+                            Toast.makeText(this, "悬浮提示已关闭", Toast.LENGTH_SHORT).show()
+                        } else if (!overlayPermission) {
+                            CastOverlay.requestPermission(this)
+                        } else {
+                            CastOverlay.setEnabled(this, true)
+                            Toast.makeText(this, "悬浮提示已开启", Toast.LENGTH_SHORT).show()
+                        }
+                    }
+
                     1 -> openBatterySettings()
                     2 -> startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
                     )
+
+                    3 -> CastOverlay.requestPermission(this)
                 }
             }
             .setPositiveButton("关闭", null)
