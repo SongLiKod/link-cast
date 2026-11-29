@@ -277,6 +277,10 @@ label.field {
   border-radius: var(--radius-sm);
   padding: 4px 8px;
   pointer-events: none;
+  transition: opacity 0.2s ease;
+}
+.viewer-stage.controls-hidden .cast-overlay {
+  opacity: 0;
 }
 .cast-empty {
   color: var(--text-placeholder);

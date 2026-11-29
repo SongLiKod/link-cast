@@ -14,6 +14,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -54,11 +55,14 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var ivQr: ImageView
     private lateinit var tvLink: TextView
     private lateinit var tvLog: TextView
+    private lateinit var logScroll: ScrollView
+    private var logAutoScroll = true
     private lateinit var danmakuCard: android.view.View
     private lateinit var btnDanmakuToggle: Button
     private lateinit var etDanmaku: EditText
     private lateinit var btnSendDanmaku: Button
     private lateinit var tvDanmakuFeed: TextView
+    private lateinit var tvSharingBanner: TextView
     private var danmakuEnabled = true
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
@@ -114,11 +118,17 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         ivQr = findViewById(R.id.ivQr)
         tvLink = findViewById(R.id.tvLink)
         tvLog = findViewById(R.id.tvLog)
+        logScroll = findViewById(R.id.logScroll)
+        logScroll.setOnScrollChangeListener { _, _, _, _, _ ->
+            val child = logScroll.getChildAt(0)
+            logAutoScroll = child == null || logScroll.scrollY + logScroll.height >= child.height - 16
+        }
         danmakuCard = findViewById(R.id.danmakuCard)
         btnDanmakuToggle = findViewById(R.id.btnDanmakuToggle)
         etDanmaku = findViewById(R.id.etDanmaku)
         btnSendDanmaku = findViewById(R.id.btnSendDanmaku)
         tvDanmakuFeed = findViewById(R.id.tvDanmakuFeed)
+        tvSharingBanner = findViewById(R.id.tvSharingBanner)
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
@@ -174,6 +184,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 tvLink.text = link
                 roomCard.visibility = android.view.View.VISIBLE
                 danmakuCard.visibility = android.view.View.VISIBLE
+                tvSharingBanner.text = "● 正在共享屏幕"
                 danmakuEnabled = CastEngine.danmakuEnabled()
                 renderDanmakuState()
                 renderQr(link)
@@ -398,6 +409,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvLog.append(stamped)
         val text = tvLog.text.toString()
         if (text.length > 4000) tvLog.text = text.takeLast(4000)
+        if (logAutoScroll) {
+            logScroll.post { logScroll.fullScroll(android.view.View.FOCUS_DOWN) }
+        }
     }
 
     // ---------- CastEngine.Listener（主线程回调） ----------
@@ -417,9 +431,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvLink.text = link
         roomCard.visibility = android.view.View.VISIBLE
         danmakuCard.visibility = android.view.View.VISIBLE
+        tvSharingBanner.text = "● 正在共享屏幕 · 观看端 0"
         renderDanmakuState()
         renderQr(link)
         appendLog("房间就绪，等待观看端扫码…")
+        Toast.makeText(this, "已开始共享屏幕", Toast.LENGTH_SHORT).show()
     }
 
     override fun onRoomClosed(reason: String) {
@@ -432,6 +448,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     override fun onViewersChanged(count: Int) {
         tvViewers.text = "观看端 $count"
+        tvSharingBanner.text = "● 正在共享屏幕 · 观看端 $count"
+        if (count == 0) {
+            tvBitrate.text = "码率 -- kbps"
+            tvFps.text = "帧率 -- fps"
+            tvRtt.text = "RTT -- ms"
+            tvCodec.text = ""
+        }
     }
 
     override fun onStats(bitrateKbps: Int, fps: Int, rttMs: Int, codec: String) {

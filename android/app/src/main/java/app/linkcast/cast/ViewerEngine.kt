@@ -65,6 +65,8 @@ object ViewerEngine {
     private var relayTried = false
     private var pendingApproval = false
     private var danmakuEnabled = true
+    private var sentCandidates = 0
+    private var recvCandidates = 0
     private val pendingIce = mutableListOf<IceCandidate>()
     private val iceServers = mutableListOf<PeerConnection.IceServer>()
     private var lastBytes = -1L
@@ -108,6 +110,8 @@ object ViewerEngine {
         remoteId = null
         pendingApproval = false
         danmakuEnabled = true
+        sentCandidates = 0
+        recvCandidates = 0
         lastBytes = -1L
         lastTs = 0L
         running = true
@@ -156,6 +160,8 @@ object ViewerEngine {
         remoteId = null
         pendingApproval = false
         danmakuEnabled = true
+        sentCandidates = 0
+        recvCandidates = 0
         lastBytes = -1L
         lastTs = 0L
         main.post { listener?.onVideoTrack(null) }
@@ -309,6 +315,8 @@ object ViewerEngine {
                     payload.optInt("sdpMLineIndex", 0),
                     cand,
                 )
+                recvCandidates++
+                if (recvCandidates == 1 || recvCandidates % 10 == 0) log("收到远端候选 x$recvCandidates")
                 val current = pc
                 if (current != null && current.remoteDescription != null) {
                     current.addIceCandidate(ice)
@@ -451,6 +459,8 @@ object ViewerEngine {
     private fun pcObserver(peerId: String): PeerConnection.Observer = object : PeerConnection.Observer {
         override fun onIceCandidate(candidate: IceCandidate) {
             if (candidate.sdp.isNullOrEmpty()) return
+            sentCandidates++
+            if (sentCandidates == 1 || sentCandidates % 10 == 0) log("收集到本地候选 x$sentCandidates")
             signaling?.send(
                 "rtc.candidate",
                 JSONObject()
@@ -498,9 +508,14 @@ object ViewerEngine {
         }
 
         override fun onSignalingChange(state: PeerConnection.SignalingState?) {}
-        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {}
+        override fun onIceConnectionChange(state: PeerConnection.IceConnectionState?) {
+            log("[viewer] ICE $state")
+        }
+
         override fun onIceConnectionReceivingChange(receiving: Boolean) {}
-        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {}
+        override fun onIceGatheringChange(state: PeerConnection.IceGatheringState?) {
+            log("[viewer] ICE gathering $state")
+        }
         override fun onIceCandidateError(error: IceCandidateErrorEvent?) {}
         override fun onIceCandidatesRemoved(candidates: Array<out IceCandidate>?) {}
         override fun onAddStream(stream: MediaStream?) {}

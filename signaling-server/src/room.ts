@@ -36,7 +36,8 @@ export class Room {
   readonly roomCode: string;
   readonly qrToken: string;
   readonly createdAt = Date.now();
-  readonly expiresAt: number;
+  /** 房间过期时间：有客户端心跳/统计时自动续期（见 touch） */
+  expiresAt: number;
   readonly mode: RoomMode;
   readonly maxPeers: number;
   readonly ownerDeviceId: string;
@@ -78,6 +79,11 @@ export class Room {
 
   get expired(): boolean {
     return Date.now() >= this.expiresAt;
+  }
+
+  /** 有活动（心跳/统计）时续期，避免长会话被 2 小时 TTL 中断 */
+  touch(ttlMs = ROOM_DEFAULT_TTL_MS): void {
+    this.expiresAt = Date.now() + ttlMs;
   }
 
   get size(): number {

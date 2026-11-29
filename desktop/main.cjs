@@ -5,6 +5,25 @@ const os = require("node:os");
 const path = require("node:path");
 const { createAppServer, loadConfig } = require("./signal.cjs");
 
+const LOG_FILE = path.join(os.tmpdir(), "linkcast-desktop.log");
+function fileLog(message) {
+  try {
+    fs.appendFileSync(LOG_FILE, `[${new Date().toISOString()}] ${message}\n`);
+  } catch {
+    /* noop */
+  }
+}
+
+process.on("uncaughtException", (err) => {
+  fileLog(`uncaughtException: ${err?.stack || err}`);
+});
+process.on("unhandledRejection", (err) => {
+  fileLog(`unhandledRejection: ${err?.stack || err}`);
+});
+
+// 让 Electron 发送端通告真实局域网 IP，避免 Android/原生 WebRTC 无法解析 mDNS 候选
+app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
+
 const SIGNAL_PORT = 8787;
 const isDev = !app.isPackaged;
 const WEB_ROOT = isDev
@@ -29,6 +48,7 @@ const MIME = {
 
 let win = null;
 let signalApp = null;
+let signalPort = SIGNAL_PORT;
 let webServer = null;
 
 function lanAddress() {
@@ -78,18 +98,72 @@ function startWebServer() {
   });
 }
 
+function probeExistingSignal() {
+  return new Promise((resolve) => {
+    const req = http.get(
+      { host: "127.0.0.1", port: SIGNAL_PORT, path: "/healthz", timeout: 1500 },
+      (res) => {
+        let data = "";
+        res.on("data", (chunk) => (data += chunk));
+        res.on("end", () => {
+          try {
+            resolve(res.statusCode === 200 && JSON.parse(data).ok === true);
+          } catch {
+            resolve(false);
+          }
+        });
+      },
+    );
+    req.on("timeout", () => {
+      req.destroy();
+      resolve(false);
+    });
+    req.on("error", () => resolve(false));
+  });
+}
+
+async function listenSignal(port) {
+  const config = loadConfig({ ...process.env, PORT: String(port), HOST: "0.0.0.0", LOG_LEVEL: "info" });
+  const app = createAppServer(config);
+  await app.listen(port, "0.0.0.0");
+  return app;
+}
+
+/**
+ * 8787 优先；被占用时：
+ * - 如果占用者就是 LinkCast 信令服务（例如开发时已 npm run dev:server），直接复用；
+ * - 否则改用随机端口，并通过 preload/加入链接告诉 Web 端。
+ */
 async function startSignalServer() {
-  const config = loadConfig({ ...process.env, PORT: String(SIGNAL_PORT), HOST: "0.0.0.0", LOG_LEVEL: "info" });
-  signalApp = createAppServer(config);
-  await signalApp.listen(SIGNAL_PORT, "0.0.0.0");
+  fileLog(`probe 8787`);
+  if (await probeExistingSignal()) {
+    signalPort = SIGNAL_PORT;
+    fileLog("reuse existing 8787");
+    console.log("[linkcast] 复用已在运行的 LinkCast 信令服务（8787）");
+    return;
+  }
+  try {
+    signalApp = await listenSignal(SIGNAL_PORT);
+    signalPort = SIGNAL_PORT;
+    fileLog("started own 8787");
+  } catch (err) {
+    fileLog(`8787 busy: ${err}`);
+    console.warn(`[linkcast] 8787 端口被占用：${err.message}`);
+    signalApp = await listenSignal(0);
+    signalPort = signalApp.port();
+    fileLog(`fallback port ${signalPort}`);
+    console.log(`[linkcast] 8787 不可用，信令服务改用端口 ${signalPort}`);
+  }
 }
 
 async function createWindow() {
   const webPort = await startWebServer();
   const receiverBase = `http://${lanAddress()}:${webPort}`;
+  const signalingUrl = `ws://127.0.0.1:${signalPort}`;
+  fileLog(`createWindow web=${webPort} signal=${signalPort}`);
   console.log(`[linkcast] web: http://localhost:${webPort}`);
   console.log(`[linkcast] receiver base: ${receiverBase}`);
-  console.log(`[linkcast] signaling: ws://0.0.0.0:${SIGNAL_PORT}`);
+  console.log(`[linkcast] signaling: ${signalingUrl}`);
 
   // Windows/Edge 的屏幕共享：自动选择主屏，并带回环系统声音
   session.defaultSession.setDisplayMediaRequestHandler(
@@ -123,7 +197,11 @@ async function createWindow() {
       contextIsolation: true,
       nodeIntegration: false,
       sandbox: false,
-      additionalArguments: [`--linkcast-receiver-base=${receiverBase}`],
+      additionalArguments: [
+        `--linkcast-receiver-base=${receiverBase}`,
+        `--linkcast-signal-port=${signalPort}`,
+        `--linkcast-signaling-url=${signalingUrl}`,
+      ],
     },
   });
 
@@ -150,6 +228,7 @@ if (!gotLock) {
     try {
       await startSignalServer();
     } catch (err) {
+      fileLog(`startSignalServer failed: ${err?.stack || err}`);
       dialog.showErrorBox(
         "LinkCast 启动失败",
         `信令端口 ${SIGNAL_PORT} 无法使用，请关闭占用该端口的程序后重试。\n\n${err}`,
@@ -157,7 +236,13 @@ if (!gotLock) {
       app.quit();
       return;
     }
-    await createWindow();
+    try {
+      await createWindow();
+    } catch (err) {
+      fileLog(`createWindow failed: ${err?.stack || err}`);
+      dialog.showErrorBox("LinkCast 启动失败", `无法打开窗口：\n${err}`);
+      app.quit();
+    }
   });
 
   app.on("window-all-closed", () => app.quit());

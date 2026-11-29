@@ -5,14 +5,12 @@ import { toast } from "../lib/toast";
 interface Props {
   roomCode: string;
   joinUrl: string;
-  expiresAt: number;
   mode: string;
 }
 
 /** 房间信息：二维码 + 6 位房间码 + 链接复制（FR-DC-03/04） */
-export function RoomInfo({ roomCode, joinUrl, expiresAt, mode }: Props) {
+export function RoomInfo({ roomCode, joinUrl, mode }: Props) {
   const [qr, setQr] = useState<string>("");
-  const [remain, setRemain] = useState("");
 
   useEffect(() => {
     let cancelled = false;
@@ -23,18 +21,6 @@ export function RoomInfo({ roomCode, joinUrl, expiresAt, mode }: Props) {
       cancelled = true;
     };
   }, [joinUrl]);
-
-  useEffect(() => {
-    const tick = () => {
-      const left = Math.max(0, expiresAt - Date.now());
-      const h = Math.floor(left / 3_600_000);
-      const m = Math.floor((left % 3_600_000) / 60_000);
-      setRemain(h > 0 ? `${h} 小时 ${m} 分` : `${m} 分钟`);
-    };
-    tick();
-    const timer = setInterval(tick, 30_000);
-    return () => clearInterval(timer);
-  }, [expiresAt]);
 
   const modeLabel = mode === "approval" ? "需审批加入" : mode === "password" ? "需密码加入" : "凭码即可加入";
 
@@ -72,7 +58,7 @@ export function RoomInfo({ roomCode, joinUrl, expiresAt, mode }: Props) {
             复制房间码
           </button>
         </div>
-        <div className="caption">有效期剩余 {remain} · 打开接收页扫码或输入码即可加入</div>
+        <div className="caption">投屏期间自动续期；所有人离开后房间自动回收（约 2 小时）</div>
         <div className="caption" style={{ wordBreak: "break-all" }}>
           {joinUrl}
         </div>

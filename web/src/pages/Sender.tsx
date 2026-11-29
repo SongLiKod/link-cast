@@ -688,7 +688,7 @@ export function SenderPage() {
             结束投屏
           </button>
         </div>
-        <RoomInfo roomCode={room.roomCode} joinUrl={joinUrlFor(room.qrToken)} expiresAt={room.expiresAt} mode={room.mode} />
+        <RoomInfo roomCode={room.roomCode} joinUrl={joinUrlFor(room.qrToken)} mode={room.mode} />
         {rec.recording && (
           <div className="caption" style={{ marginTop: 8 }}>
             录制中 <span className="num">{formatDuration(rec.elapsed)}</span> ·{" "}

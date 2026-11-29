@@ -92,8 +92,8 @@ class ScreenShareService : Service() {
         }
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
-            .setContentTitle("LinkCast 正在投屏")
-            .setContentText("在电脑浏览器打开接收页，输入房间码即可观看")
+            .setContentTitle("LinkCast 正在共享屏幕")
+            .setContentText("观看端可通过房间码/链接加入 · 点击停止")
             .setOngoing(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, "停止", stopIntent).build())

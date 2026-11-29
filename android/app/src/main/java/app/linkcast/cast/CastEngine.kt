@@ -774,66 +774,59 @@ object CastEngine {
         val sample = JSONObject().put("ch", "meta").put("t", "latency.sample").put("captureTs", System.currentTimeMillis()).toString()
         for ((peerId, map) in channels) map["meta"]?.let { sendOn(it, sample) }
 
-        var maxKbps = 0
-        var anyFps = 0
-        var anyRtt = 0
-        var anyCodec = ""
-        for ((peerId, pc) in pcs) {
-            pc.getStats { report: RTCStatsReport ->
-                val stats = report.statsMap
-                var bytes = 0L
-                var fps = 0
-                var codecId = ""
-                var rtt = 0
-                var codecName = ""
-                for (s in stats.values) {
-                    val m = s.members
-                    when (s.type) {
-                        "outbound-rtp" -> {
-                            val kind = m["kind"] as? String ?: m["mediaType"] as? String
-                            if (kind == "video") {
-                                bytes = (m["bytesSent"] as? Number)?.toLong() ?: 0L
-                                fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
-                                codecId = m["codecId"] as? String ?: codecId
-                            }
+        // 取第一个观看端做实时统计（多观看端时以首个为准，避免多个回调互相覆盖）
+        val entry = pcs.entries.firstOrNull() ?: return
+        val (peerId, pc) = entry
+        pc.getStats { report: RTCStatsReport ->
+            val stats = report.statsMap
+            val codecMap = mutableMapOf<String, String>()
+            for (s in stats.values) {
+                if (s.type == "codec") {
+                    codecMap[s.id] = (s.members["mimeType"] as? String) ?: ""
+                }
+            }
+            var bytes = 0L
+            var fps = 0
+            var codecId = ""
+            var rtt = 0
+            for (s in stats.values) {
+                val m = s.members
+                when (s.type) {
+                    "outbound-rtp" -> {
+                        val kind = m["kind"] as? String ?: m["mediaType"] as? String
+                        if (kind == "video") {
+                            bytes = (m["bytesSent"] as? Number)?.toLong() ?: 0L
+                            fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
+                            codecId = m["codecId"] as? String ?: codecId
                         }
-                        "candidate-pair" -> {
-                            val state = m["state"] as? String
-                            if (state == "succeeded") {
-                                val r = (m["currentRoundTripTime"] as? Number)?.toDouble()
-                                if (r != null) rtt = maxOf(rtt, (r * 1000).toInt())
-                            }
-                        }
-                        "codec" -> {
-                            if (s.id == codecId) codecName = (m["mimeType"] as? String)?.substringAfter("/") ?: ""
+                    }
+
+                    "candidate-pair" -> {
+                        if (m["state"] == "succeeded") {
+                            val r = (m["currentRoundTripTime"] as? Number)?.toDouble()
+                            if (r != null) rtt = maxOf(rtt, (r * 1000).toInt())
                         }
                     }
                 }
-                val now = System.currentTimeMillis()
-                val prev = lastBytes[peerId]
-                var kbps = 0
-                if (prev != null && now > prev.second && bytes >= prev.first) {
-                    kbps = ((bytes - prev.first) * 8 / (now - prev.second)).toInt()
-                }
-                lastBytes[peerId] = bytes to now
-                if (kbps > maxKbps) maxKbps = kbps
-                if (fps > 0) anyFps = fps
-                if (rtt > 0) anyRtt = rtt
-                if (codecName.isNotEmpty()) anyCodec = codecName
-
-                main.post { listener?.onStats(maxKbps, anyFps, anyRtt, anyCodec) }
             }
-        }
-        // 上报服务端（§6.4 stats.report）
-        if (pcs.isNotEmpty()) {
+            val codecName = (codecMap[codecId] ?: "").substringAfter("/")
+            val now = System.currentTimeMillis()
+            val prev = lastBytes[peerId]
+            var kbps = 0
+            if (prev != null && now > prev.second && bytes >= prev.first) {
+                kbps = ((bytes - prev.first) * 8 / (now - prev.second)).toInt()
+            }
+            lastBytes[peerId] = bytes to now
+
+            main.post { listener?.onStats(kbps, fps, rtt, codecName) }
             signaling?.send(
                 "stats.report",
                 JSONObject()
                     .put("stage", "encode")
-                    .put("rttMs", anyRtt)
+                    .put("rttMs", rtt)
                     .put("lossPct", 0)
-                    .put("bitrateKbps", maxKbps)
-                    .put("fps", anyFps)
+                    .put("bitrateKbps", kbps)
+                    .put("fps", fps)
                     .put("e2eLatencyMs", 0),
             )
         }

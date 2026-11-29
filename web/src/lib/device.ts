@@ -4,6 +4,10 @@ declare global {
   interface Window {
     /** Windows 桌面端 preload 注入的接收页局域网基址 */
     __LINKCAST_RECEIVER_BASE__?: string;
+    /** Windows 桌面端信令端口（可能因 8787 被占用而自动切换） */
+    __LINKCAST_SIGNAL_PORT__?: string;
+    /** Windows 桌面端本地页面使用的信令地址 */
+    __LINKCAST_SIGNALING_URL__?: string;
   }
 }
 
@@ -78,9 +82,15 @@ function receiverBaseUrl(): string {
 
 /** 接收页链接（二维码载荷，§6.8） */
 export function joinUrlFor(qrToken: string): string {
-  return `${receiverBaseUrl()}/#/j/${qrToken}`;
+  return `${receiverBaseUrl()}/#/j/${qrToken}${signalQuery("?")}`;
 }
 
 export function joinUrlForCode(code: string): string {
-  return `${receiverBaseUrl()}/#/join?code=${code}`;
+  return `${receiverBaseUrl()}/#/join?code=${code}${signalQuery("&")}`;
+}
+
+/** 桌面端信令端口不是默认 8787 时，把端口带进接收页 hash，供手机端连接 */
+function signalQuery(prefix: "?" | "&"): string {
+  const port = typeof window !== "undefined" ? window.__LINKCAST_SIGNAL_PORT__ : undefined;
+  return port ? `${prefix}signal=${encodeURIComponent(port)}` : "";
 }

@@ -681,7 +681,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         </div>
 
         <div
-          className="viewer-stage"
+          className={`viewer-stage ${isFs && !controlsVisible ? "controls-hidden" : ""}`}
           ref={stageRef}
           onPointerDown={showControls}
           onPointerMove={onStagePointerMove}

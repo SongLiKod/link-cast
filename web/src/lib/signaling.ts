@@ -20,7 +20,16 @@ export interface SignalingOptions {
 export function defaultSignalUrl(): string {
   const env = import.meta.env?.VITE_SIGNALING_URL as string | undefined;
   if (env) return env;
+  // Windows 桌面端由 preload 注入（8787 被占用时可能自动切换端口）
+  const injected = typeof window !== "undefined" ? window.__LINKCAST_SIGNALING_URL__ : undefined;
+  if (injected) return injected;
   const proto = location.protocol === "https:" ? "wss" : "ws";
+  // 接收页链接可携带 ?signal=<port>（桌面端随机信令端口）
+  const hash = location.hash.replace(/^#/, "");
+  const q = hash.indexOf("?");
+  const hashParams = new URLSearchParams(q >= 0 ? hash.slice(q + 1) : "");
+  const signalPort = new URLSearchParams(location.search).get("signal") ?? hashParams.get("signal");
+  if (signalPort) return `${proto}://${location.hostname}:${signalPort}`;
   // 开发环境走 Vite 同源代理（见 vite.config.ts 的 /signal），
   // 否则 HTTPS 页面直连 ws://host:8787 会被浏览器按混合内容拦截。
   if (import.meta.env?.DEV) return `${proto}://${location.host}/signal`;

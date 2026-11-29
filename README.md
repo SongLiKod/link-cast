@@ -67,7 +67,7 @@ npm run dev:server     # 信令服务（tsx watch 热重载）
 ```bash
 # 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
 gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/apk/debug/
-gradle -p android assembleRelease   # 发布包（v0.2.1 沿用 debug 签名，可直接安装）
+gradle -p android assembleRelease   # 发布包（v0.2.2 沿用 debug 签名，可直接安装）
 ```
 
 同时具备发送端与观看端两种模式：
@@ -79,7 +79,7 @@ gradle -p android assembleRelease   # 发布包（v0.2.1 沿用 debug 签名，�
   - 点「扫描二维码」扫发送端的接收页二维码（`#/j/<qrToken>`）
   加入后全屏播放画面与远端声音，支持静音、密码房补密码、审批房等待批准；同一台手机不能同时发送和观看。
 
-联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.2.1.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
+联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.2.2.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
 
 ### 发布（GitHub Actions）
 

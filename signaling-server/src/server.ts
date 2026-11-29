@@ -4,6 +4,7 @@
  * 约束：不承载媒体、不落媒体内容（§3.1 服务层规则）。
  */
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { promises as dnsPromise } from "node:dns";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -47,6 +48,33 @@ export interface AppServer {
 const RTC_TYPES = new Set(["rtc.offer", "rtc.answer", "rtc.candidate", "rtc.restart"]);
 const CTRL_TYPES = new Set(["ctrl.request", "ctrl.grant", "ctrl.revoke"]);
 
+const mdnsCache = new Map<string, string>();
+
+/**
+ * Chrome 默认用 `.local` mDNS 主机名隐藏内网 IP，Android/iOS 原生 WebRTC
+ * 不一定能解析。服务端在转发给移动端前用系统 mDNS 解析成真实 IPv4。
+ */
+async function resolveMdnsCandidate(candidate: string): Promise<string> {
+  const parts = candidate.split(" ");
+  const host = parts[4];
+  if (!host || !host.toLowerCase().endsWith(".local")) return candidate;
+  let ip = mdnsCache.get(host);
+  if (!ip) {
+    try {
+      const answer = await Promise.race([
+        dnsPromise.lookup(host, { family: 4 }),
+        new Promise<never>((_, reject) => setTimeout(() => reject(new Error("mdns timeout")), 2000)),
+      ]);
+      ip = answer.address;
+      mdnsCache.set(host, ip);
+    } catch {
+      return candidate;
+    }
+  }
+  parts[4] = ip;
+  return parts.join(" ");
+}
+
 export function createAppServer(config: ServerConfig): AppServer {
   const log = createLogger(config.logLevel, "signaling");
   const rooms = new RoomRegistry();
@@ -87,6 +115,7 @@ export function createAppServer(config: ServerConfig): AppServer {
   });
 
   const wss = new WebSocketServer({ server: http, maxPayload: 256 * 1024 });
+  wss.on("error", (err) => log.warn("wss error", { error: err.message }));
 
   // ---------- 发送工具 ----------
 
@@ -266,6 +295,7 @@ export function createAppServer(config: ServerConfig): AppServer {
     }
 
     room.join(conn);
+    room.touch();
     send(conn, "room.state", { room: room.summary() });
     send(conn, "entitlement.update", { entitlement: entitlementOf(conn.deviceId) });
     broadcastRoom(room, "peer.joined", { peer: conn.peer }, conn.deviceId);
@@ -312,6 +342,7 @@ export function createAppServer(config: ServerConfig): AppServer {
       return;
     }
     send(approved, "room.approved", { roomId: room.roomId });
+    room.touch();
     send(approved, "room.state", { room: room.summary() });
     send(approved, "entitlement.update", { entitlement: entitlementOf(approved.deviceId) });
     broadcastRoom(room, "peer.joined", { peer: approved.peer }, approved.deviceId);
@@ -366,6 +397,22 @@ export function createAppServer(config: ServerConfig): AppServer {
       return;
     }
     // 透传 SDP/ICE；附 from 供对端识别，服务端不解析媒体内容
+    if (
+      type === "rtc.candidate" &&
+      typeof payload.candidate === "string" &&
+      payload.candidate.includes(".local") &&
+      ["android", "ios", "tv"].includes(target.peer.platform)
+    ) {
+      void resolveMdnsCandidate(payload.candidate).then((candidate) => {
+        if (candidate !== payload.candidate) {
+          log.info(`resolved mDNS candidate for ${target.deviceId}: ${candidate.split(" ")[4]}`);
+        } else {
+          log.warn(`mDNS candidate unresolved for ${target.deviceId}: ${payload.candidate.split(" ")[4]}`);
+        }
+        send(target, type, { ...payload, candidate, from: conn.deviceId });
+      });
+      return;
+    }
     send(target, type, { ...payload, from: conn.deviceId });
   }
 
@@ -546,10 +593,12 @@ export function createAppServer(config: ServerConfig): AppServer {
         return;
       case "stats.report": {
         conn.lastStats = payload as StatsReport;
+        roomOf(conn)?.touch();
         send(conn, "stats.ack", { ok: true });
         return;
       }
       case "ping":
+        roomOf(conn)?.touch();
         send(conn, "pong", { t: Date.now() });
         return;
       default:
@@ -586,8 +635,19 @@ export function createAppServer(config: ServerConfig): AppServer {
     rooms,
     listen(port = config.port, host = config.host) {
       return new Promise((resolve, reject) => {
-        http.once("error", reject);
+        const cleanup = () => {
+          http.off("error", onError);
+          wss.off("error", onError);
+        };
+        const onError = (err: Error) => {
+          cleanup();
+          reject(err);
+        };
+        http.once("error", onError);
+        // WebSocketServer 会把底层 http server 的 listen EADDRINUSE 转发成自己的 error
+        wss.once("error", onError);
         http.listen(port, host, () => {
+          cleanup();
           const addr = http.address() as AddressInfo;
           log.info(`listening on ${host}:${addr.port}`);
           resolve(addr.port);
