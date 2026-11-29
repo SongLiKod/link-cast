@@ -116,35 +116,35 @@ object CastEngine {
     private var pendingCaptureH = 0
     private var stableSizeTicks = 0
 
-    // ---------- 采集画面自检：本机悬浮提示的 FLAG_SECURE 可能让整屏采集变黑 ----------
-    private var probeStartAt = 0L
+    // ---------- 采集画面自检（只上报，不做任何自动处理） ----------
     private var lastProbeAt = 0L
-    private var blackProbes = 0
-    private var probeStopped = false
+    private var darkStreak = 0
+    private var lastDarkLogAt = 0L
 
     private val probeSink = org.webrtc.VideoSink { frame -> probeCaptureFrame(frame) }
 
+    /**
+     * Android 禁止 MediaProjection 采集受保护内容（DRM / FLAG_SECURE 视频层）：
+     * 现象就是"整屏只剩状态栏，其余全黑"，观众端也只能看到黑屏。
+     *
+     * 这里把采集帧的平均亮度写进日志，用来把"采集端本来就是黑"和
+     * "传输/解码/渲染坏了"区分开——不自动隐藏任何 UI，避免把正常的深色画面误判。
+     */
     private fun probeCaptureFrame(frame: VideoFrame) {
-        if (probeStopped) return
+        if (pcs.isEmpty()) return // 没有观看端时不采样
         val now = System.currentTimeMillis()
-        if (probeStartAt == 0L) probeStartAt = now
-        // 只在开始投屏后的前 30 秒自检（若是遮挡导致的黑屏会立刻出现），避免长期占用开销
-        if (now - probeStartAt > 30_000) {
-            probeStopped = true
-            return
-        }
-        if (now - lastProbeAt < 2500) return
+        if (now - lastProbeAt < 10_000) return
         lastProbeAt = now
 
         val mean = runCatching { meanLuma(frame) }.getOrNull() ?: return
-        if (mean <= 4) {
-            blackProbes++
-            if (blackProbes >= 3 && !probeStopped) {
-                probeStopped = true
-                appCtx?.let { CastOverlay.disableByProbe(it) }
+        if (mean <= 6) {
+            darkStreak++
+            if (darkStreak >= 2 && now - lastDarkLogAt > 30_000) {
+                lastDarkLogAt = now
+                log("采集画面几乎全黑（平均亮度 $mean/255）：受保护内容（DRM/FLAG_SECURE 视频层）系统禁止采集，观看端只会看到黑屏")
             }
         } else {
-            blackProbes = 0
+            darkStreak = 0
         }
     }
 
@@ -256,10 +256,9 @@ object CastEngine {
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
             videoTrack!!.setEnabled(true)
             runCatching { videoTrack!!.addSink(probeSink) }
-            probeStartAt = System.currentTimeMillis()
             lastProbeAt = 0L
-            blackProbes = 0
-            probeStopped = false
+            darkStreak = 0
+            lastDarkLogAt = 0L
             log("采集已启动 ${w}x${h}@30fps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")

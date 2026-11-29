@@ -217,6 +217,28 @@ object ViewerEngine {
         join()
     }
 
+    /**
+     * 手动刷新画面：
+     * 观看页会先重挂渲染器，这里再请求发送端重建会话，强制重新出一个关键帧。
+     * 卡帧/黑屏/切回前台后一直不动时，点一下「刷新」即可恢复。
+     */
+    fun refreshVideo() {
+        if (!running) return
+        val peer = remoteId
+        if (peer == null) {
+            log("还没有发送端，重新发起加入")
+            join()
+            return
+        }
+        log("手动刷新画面：请求发送端重建会话（重新出关键帧）")
+        connectedSince = System.currentTimeMillis()
+        lastDecodedFrames = -1L
+        lastRecoveryAt = 0L
+        noFrameRecoveries = 0
+        signaling?.send("rtc.restart", JSONObject().put("to", peer).put("reason", "manual_refresh"))
+        state("reconnecting", "正在刷新画面…")
+    }
+
     fun sendDanmaku(text: String) {
         val body = text.trim()
         if (body.isEmpty() || !danmakuEnabled) return

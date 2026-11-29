@@ -181,6 +181,20 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             ViewerEngine.muteAudio(muted)
             btnMute.text = if (muted) "🔇 已静音" else "🔊 声音"
         }
+        findViewById<Button>(R.id.btnViewerRefresh).setOnClickListener {
+            appendLog("手动刷新画面")
+            // 1) 本地重挂渲染管线（Surface 重建后一直黑的情况）
+            reattachSink()
+            renderedFrames = 0
+            lastWatchdogLogAt = 0L
+            watchdogReattaches = 0
+            lastSeenFrames = -1
+            stalledSince = 0L
+            ui.removeCallbacks(frameWatchdog)
+            ui.postDelayed(frameWatchdog, 5000)
+            // 2) 让发送端重建会话，强制重新出关键帧
+            ViewerEngine.refreshVideo()
+        }
 
         onBackPressedDispatcher.addCallback(
             this,

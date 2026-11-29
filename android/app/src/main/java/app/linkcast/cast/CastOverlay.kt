@@ -26,10 +26,6 @@ object CastOverlay {
     private var view: View? = null
     private var windowManager: WindowManager? = null
 
-    /** 采集自检发现本机悬浮窗会让整屏采集变黑时，本次投屏内不再显示 */
-    @Volatile
-    private var sessionBlocked = false
-
     fun canDraw(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
 
     fun isEnabled(ctx: Context): Boolean =
@@ -41,22 +37,7 @@ object CastOverlay {
             .edit()
             .putBoolean(KEY_ENABLED, enabled)
             .apply()
-        if (enabled) {
-            sessionBlocked = false
-            show(ctx)
-        } else {
-            hide()
-        }
-    }
-
-    /** 采集自检判定本机悬浮窗会遮挡整屏采集：隐藏并记录日志 */
-    fun disableByProbe(ctx: Context) {
-        sessionBlocked = true
-        hide()
-        CastEngine.logPublic(
-            "检测到采集画面全黑，已自动隐藏本机悬浮提示（该机型会把 FLAG_SECURE 悬浮窗整屏遮挡）。" +
-                "画面恢复后可在「后台运行与悬浮提示设置」里重新开启",
-        )
+        if (enabled) show(ctx) else hide()
     }
 
     fun isShowing(): Boolean = view != null
@@ -76,7 +57,7 @@ object CastOverlay {
 
     @Synchronized
     fun show(ctx: Context) {
-        if (sessionBlocked || !isEnabled(ctx)) return
+        if (!isEnabled(ctx)) return
         if (view != null || !canDraw(ctx)) return
         val app = ctx.applicationContext
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager

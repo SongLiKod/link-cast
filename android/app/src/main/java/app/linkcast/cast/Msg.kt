@@ -1,4 +1,4 @@
-﻿package app.linkcast.cast
+package app.linkcast.cast
 
 import android.content.Context
 import android.os.Build
@@ -37,8 +37,8 @@ object Msg {
             .put("platform", "android")
             .put("role", "sender")
             .put("deviceName", deviceName)
-            .put("version", "0.2.4")
-            .put("build", 7)
+            .put("version", "0.2.5")
+            .put("build", 8)
             .put(
                 "capture",
                 JSONObject()
@@ -85,8 +85,8 @@ object Msg {
             .put("platform", "android")
             .put("role", "receiver")
             .put("deviceName", deviceName)
-            .put("version", "0.2.4")
-            .put("build", 7)
+            .put("version", "0.2.5")
+            .put("build", 8)
             .put(
                 "capture",
                 JSONObject()
