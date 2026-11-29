@@ -66,6 +66,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var tvDanmakuFeed: TextView
     private lateinit var tvSharingBanner: TextView
     private var danmakuEnabled = true
+    private lateinit var ivCapturePreview: ImageView
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -131,6 +132,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnSendDanmaku = findViewById(R.id.btnSendDanmaku)
         tvDanmakuFeed = findViewById(R.id.tvDanmakuFeed)
         tvSharingBanner = findViewById(R.id.tvSharingBanner)
+        ivCapturePreview = findViewById(R.id.ivCapturePreview)
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
@@ -198,6 +200,19 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onStart() {
         super.onStart()
         CastEngine.listener = this
+        // 采集预览：直接显示编码进视频流的画面（黑屏时一眼看出是采集端还是传输端）
+        CastEngine.setPreviewListener { bitmap, mean ->
+            if (CastEngine.isRunning()) {
+                ivCapturePreview.setImageBitmap(bitmap)
+                if (mean <= 6) {
+                    tvSharingBanner.text = "⚠ 采集画面几乎全黑（观看端也看不到）"
+                    tvSharingBanner.setTextColor(ContextCompat.getColor(this, R.color.lc_danger))
+                } else {
+                    tvSharingBanner.text = "● 正在共享屏幕"
+                    tvSharingBanner.setTextColor(ContextCompat.getColor(this, R.color.lc_success))
+                }
+            }
+        }
     }
 
     override fun onResume() {
@@ -207,6 +222,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     }
 
     override fun onStop() {
+        CastEngine.setPreviewListener(null)
         if (CastEngine.listener === this) CastEngine.listener = null
         super.onStop()
     }

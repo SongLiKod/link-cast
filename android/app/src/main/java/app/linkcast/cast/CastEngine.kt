@@ -2,7 +2,9 @@ package app.linkcast.cast
 
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
 import android.media.projection.MediaProjection
+import android.hardware.display.VirtualDisplay
 import android.os.Handler
 import android.os.Looper
 import org.json.JSONObject
@@ -30,6 +32,9 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicBoolean
 
 /**
  * 投屏引擎（单例）：串起 信令 + 屏幕采集 + WebRTC 推流 + 统计。
@@ -109,70 +114,107 @@ object CastEngine {
     private val relayRequested = mutableSetOf<String>()
     private var turnAvailable = false
 
-    /** 当前采集分辨率（横竖屏切换时驱动 changeCaptureFormat） */
+    /** 当前采集分辨率 */
     private var captureW = 0
     private var captureH = 0
     private var pendingCaptureW = 0
     private var pendingCaptureH = 0
     private var stableSizeTicks = 0
 
-    // ---------- 采集画面自检（只上报，不做任何自动处理） ----------
-    private var lastProbeAt = 0L
-    private var darkStreak = 0
+    // ---------- 采集帧监视：本地预览 + 亮度自检 ----------
+    private var framesSeen = 0L
+    private var lastSampleAt = 0L
+    private var darkSamples = 0
     private var lastDarkLogAt = 0L
 
-    private val probeSink = org.webrtc.VideoSink { frame -> probeCaptureFrame(frame) }
+    @Volatile
+    private var previewListener: ((Bitmap, Int) -> Unit)? = null
 
-    /**
-     * Android 禁止 MediaProjection 采集受保护内容（DRM / FLAG_SECURE 视频层）：
-     * 现象就是"整屏只剩状态栏，其余全黑"，观众端也只能看到黑屏。
-     *
-     * 这里把采集帧的平均亮度写进日志，用来把"采集端本来就是黑"和
-     * "传输/解码/渲染坏了"区分开——不自动隐藏任何 UI，避免把正常的深色画面误判。
-     */
-    private fun probeCaptureFrame(frame: VideoFrame) {
-        if (pcs.isEmpty()) return // 没有观看端时不采样
+    /** 采集预览：直接显示进入编码器的画面，是黑屏问题的第一手证据（第二参数为平均亮度） */
+    fun setPreviewListener(listener: ((Bitmap, Int) -> Unit)?) {
+        previewListener = listener
+    }
+
+    private val frameSink = org.webrtc.VideoSink { frame -> onCaptureFrame(frame) }
+
+    private fun onCaptureFrame(frame: VideoFrame) {
+        framesSeen++
         val now = System.currentTimeMillis()
-        if (now - lastProbeAt < 10_000) return
-        lastProbeAt = now
+        if (now - lastSampleAt < 1000) return // 每秒采样一次
+        lastSampleAt = now
 
-        val mean = runCatching { meanLuma(frame) }.getOrNull() ?: return
-        if (mean <= 6) {
-            darkStreak++
-            if (darkStreak >= 2 && now - lastDarkLogAt > 30_000) {
-                lastDarkLogAt = now
-                log("采集画面几乎全黑（平均亮度 $mean/255）：受保护内容（DRM/FLAG_SECURE 视频层）系统禁止采集，观看端只会看到黑屏")
-            }
-        } else {
-            darkStreak = 0
+        val wantPreview = previewListener != null
+        if (!wantPreview && pcs.isEmpty()) return // 没有观看端也不需要预览时不采样
+
+        val sample = runCatching { sampleFrame(frame, wantPreview) }.getOrNull() ?: return
+        if (wantPreview) {
+            sample.bitmap?.let { bmp -> main.post { previewListener?.invoke(bmp, sample.mean) } }
+        }
+        // 连续 10 秒几乎全黑 → 采到的内容本身就是黑的（DRM/安全图层），不是传输问题
+        if (sample.mean <= 6) darkSamples++ else darkSamples = 0
+        if (darkSamples >= 10 && now - lastDarkLogAt > 30_000) {
+            lastDarkLogAt = now
+            log(
+                "采集画面几乎全黑（平均亮度 ${sample.mean}/255，已持续 ${darkSamples}s）：" +
+                    "请对照首页「采集预览」——预览也黑说明这段内容系统禁止采集（DRM/安全图层），不是传输问题",
+            )
         }
     }
 
-    /** 稀疏采样 Y 分量求平均亮度（0=全黑） */
-    private fun meanLuma(frame: VideoFrame): Int? {
+    private class FrameSample(val mean: Int, val bitmap: Bitmap?)
+
+    /** 一次 I420 转换同时算出平均亮度和 96×54 的预览图 */
+    private fun sampleFrame(frame: VideoFrame, withBitmap: Boolean): FrameSample? {
         val src = frame.buffer
         val i420: VideoFrame.I420Buffer = if (src is VideoFrame.I420Buffer) src else src.toI420() ?: return null
         try {
             val w = i420.width
             val h = i420.height
             if (w <= 0 || h <= 0) return null
-            val stride = i420.strideY
-            val y = i420.dataY
-            val stepX = maxOf(1, w / 24)
-            val stepY = maxOf(1, h / 24)
+            val yStride = i420.strideY
+            val yData = i420.dataY
+
+            // 稀疏采样 Y 分量求平均亮度（0 = 全黑）
             var sum = 0L
             var n = 0
+            val stepX = maxOf(1, w / 24)
+            val stepY = maxOf(1, h / 24)
             var yy = 0
             while (yy < h) {
                 var xx = 0
                 while (xx < w) {
-                    sum += (y.get(yy * stride + xx).toInt() and 0xFF).toLong()
+                    sum += (yData.get(yy * yStride + xx).toInt() and 0xFF).toLong()
                     n++
                     xx += stepX
                 }
                 yy += stepY
             }
-            return if (n == 0) null else (sum / n).toInt()
+            val mean = if (n == 0) 0 else (sum / n).toInt()
+            if (!withBitmap) return FrameSample(mean, null)
+
+            val pw = 96
+            val ph = 54
+            val uStride = i420.strideU
+            val vStride = i420.strideV
+            val uData = i420.dataU
+            val vData = i420.dataV
+            val pixels = IntArray(pw * ph)
+            for (py in 0 until ph) {
+                val sy = (py * h / ph).coerceIn(0, h - 1)
+                val cy = sy / 2
+                for (px in 0 until pw) {
+                    val sx = (px * w / pw).coerceIn(0, w - 1)
+                    val cx = sx / 2
+                    val luma = ((yData.get(sy * yStride + sx).toInt() and 0xFF) - 16).coerceAtLeast(0)
+                    val u = (uData.get(cy * uStride + cx).toInt() and 0xFF) - 128
+                    val v = (vData.get(cy * vStride + cx).toInt() and 0xFF) - 128
+                    val r = ((298 * luma + 409 * v + 128) shr 8).coerceIn(0, 255)
+                    val g = ((298 * luma - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
+                    val b = ((298 * luma + 516 * u + 128) shr 8).coerceIn(0, 255)
+                    pixels[py * pw + px] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            return FrameSample(mean, Bitmap.createBitmap(pixels, pw, ph, Bitmap.Config.ARGB_8888))
         } finally {
             if (i420 !== src) i420.release()
         }
@@ -255,10 +297,11 @@ object CastEngine {
             SystemAudioCapture.configure(projection, wantSystemAudio)
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
             videoTrack!!.setEnabled(true)
-            runCatching { videoTrack!!.addSink(probeSink) }
-            lastProbeAt = 0L
-            darkStreak = 0
+            runCatching { videoTrack!!.addSink(frameSink) }
+            lastSampleAt = 0L
+            darkSamples = 0
             lastDarkLogAt = 0L
+            framesSeen = 0L
             log("采集已启动 ${w}x${h}@30fps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
@@ -317,7 +360,7 @@ object CastEngine {
         }
         capturer?.dispose()
         capturer = null
-        runCatching { videoTrack?.removeSink(probeSink) }
+        runCatching { videoTrack?.removeSink(frameSink) }
         videoTrack?.dispose()
         videoTrack = null
         videoSource?.dispose()
@@ -355,6 +398,18 @@ object CastEngine {
         wantSystemAudio = false
     }
 
+    /**
+     * 悬浮提示自愈：部分 ROM/视频 App 会把 `TYPE_APPLICATION_OVERLAY` 窗口直接移除，
+     * 这里每秒检查一次，被移除就重新加回来（用户主动关闭时不会打扰）。
+     */
+    private fun maintainOverlay() {
+        val ctx = appCtx ?: return
+        if (!CastOverlay.isEnabled(ctx)) return
+        if (CastOverlay.isShowing()) return
+        if (!CastOverlay.canDraw(ctx)) return
+        CastOverlay.show(ctx)
+    }
+
     /** 采集分辨率：取当前显示尺寸，长边封顶 1920（1080p 免费档，§6.3） */
     private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
         val dm = ctx.resources.displayMetrics
@@ -372,8 +427,17 @@ object CastEngine {
     }
 
     /**
-     * 横竖屏/分屏导致显示尺寸变化时调整采集格式（§7.3.2 旋转、§9.3 A-05）。
-     * 每秒随统计 tick 检查一次，避免依赖配置回调在后台进程的可达性。
+     * 屏幕旋转/分屏时调整采集分辨率（§7.3.2）。
+     *
+     * 关键：**绝不能调用 `VideoCapturer.changeCaptureFormat()`**。
+     * stream-webrtc-android 1.3.10 里 `ScreenCapturerAndroid.changeCaptureFormat()` 的实现是：
+     *     virtualDisplay.release();   →   createVirtualDisplay();   // 用同一个 MediaProjection 重建
+     * 旧显示器已经释放，Android 14+ 又不允许一个 MediaProjection 再建第二个虚拟显示器，
+     * 采集会彻底停掉 —— 观看端就停在最后一帧（通常正是"视频全屏"切换动画里那一帧黑屏）。
+     * 这也是"视频一全屏观看端就没画面"的根因。
+     *
+     * 这里改为反射拿到内部 VirtualDisplay，用 `VirtualDisplay.resize()` **原地改分辨率**，
+     * 不释放、不重建。失败就保持原分辨率（宁可不改，也不能断流）。
      */
     private fun checkCaptureSize() {
         val ctx = appCtx ?: return
@@ -383,8 +447,7 @@ object CastEngine {
             stableSizeTicks = 0
             return
         }
-        // 视频全屏/横竖屏切换时 displayMetrics 会短暂抖动，连续两秒稳定后再改，
-        // 避免反复 changeCaptureFormat 导致画面中断。
+        // 旋转过程中 displayMetrics 会抖动，连续两秒稳定后再改
         if (w != pendingCaptureW || h != pendingCaptureH) {
             pendingCaptureW = w
             pendingCaptureH = h
@@ -393,15 +456,44 @@ object CastEngine {
         }
         stableSizeTicks++
         if (stableSizeTicks < 2) return
-        try {
-            capturer?.changeCaptureFormat(w, h, 30)
+        stableSizeTicks = 0
+        val dpi = ctx.resources.displayMetrics.densityDpi
+        if (resizeProjectionDisplay(w, h, dpi)) {
             captureW = w
             captureH = h
-            stableSizeTicks = 0
-            log("屏幕方向变化，采集分辨率调整为 ${w}x${h}")
-        } catch (e: Exception) {
-            stableSizeTicks = 0
-            log("采集分辨率调整失败（保持原分辨率）: ${e.message}")
+            log("屏幕方向变化，采集分辨率原地调整为 ${w}x${h}")
+        } else {
+            log("屏幕方向变化，但无法原地调整采集分辨率，保持 ${captureW}x${captureH}（不影响投屏）")
+        }
+    }
+
+    /** 用 VirtualDisplay.resize() 原地改分辨率（不释放、不重建虚拟显示器） */
+    private fun resizeProjectionDisplay(w: Int, h: Int, dpi: Int): Boolean {
+        val cap = capturer as? ScreenCapturerAndroid ?: return false
+        val helper = textureHelper ?: return false
+        return try {
+            val field = ScreenCapturerAndroid::class.java.getDeclaredField("virtualDisplay")
+            field.isAccessible = true
+            val display = field.get(cap) as? VirtualDisplay ?: return false
+            val done = CountDownLatch(1)
+            val ok = AtomicBoolean(false)
+            val posted = helper.handler.post {
+                try {
+                    helper.setTextureSize(w, h)
+                    display.resize(w, h, dpi)
+                    ok.set(true)
+                } catch (t: Throwable) {
+                    log("采集分辨率调整失败: ${t.message}")
+                } finally {
+                    done.countDown()
+                }
+            }
+            if (!posted) return false
+            done.await(3, TimeUnit.SECONDS)
+            ok.get()
+        } catch (t: Throwable) {
+            log("无法调整采集分辨率: ${t.javaClass.simpleName} ${t.message}")
+            false
         }
     }
 
@@ -872,6 +964,7 @@ object CastEngine {
     fun onTick() {
         if (!running) return
         checkCaptureSize()
+        maintainOverlay()
         statTick = System.currentTimeMillis()
         // meta 通道发延迟采样（接收页计算端到端延迟）
         val sample = JSONObject().put("ch", "meta").put("t", "latency.sample").put("captureTs", System.currentTimeMillis()).toString()

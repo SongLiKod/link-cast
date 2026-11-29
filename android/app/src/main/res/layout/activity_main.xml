@@ -348,6 +348,24 @@
                     android:textSize="14sp"
                     android:textStyle="bold" />
 
+                <!-- 采集预览：显示的就是编码进视频流的画面，用于判断黑屏是"采集端就黑"还是"传输问题" -->
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:text="采集预览（观看端看到的就是这张图）"
+                    android:textColor="@color/lc_text2"
+                    android:textSize="11sp" />
+
+                <ImageView
+                    android:id="@+id/ivCapturePreview"
+                    android:layout_width="176dp"
+                    android:layout_height="99dp"
+                    android:layout_marginTop="4dp"
+                    android:layout_marginBottom="10dp"
+                    android:background="#22000000"
+                    android:contentDescription="采集预览"
+                    android:scaleType="fitCenter" />
+
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"

@@ -26,6 +26,10 @@ object CastOverlay {
     private var view: View? = null
     private var windowManager: WindowManager? = null
 
+    /** 只在每次投屏的第一次显示时写日志，避免自动恢复时刷屏 */
+    @Volatile
+    private var announced = false
+
     fun canDraw(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
 
     fun isEnabled(ctx: Context): Boolean =
@@ -76,7 +80,17 @@ object CastOverlay {
             setTextColor(Color.WHITE)
             textSize = 12f
         }
-        val root = LinearLayout(app).apply {
+        val root = object : LinearLayout(app) {
+            override fun onDetachedFromWindow() {
+                super.onDetachedFromWindow()
+                // 悬浮窗被系统/目标应用移除时清掉引用，投屏期间的 1s tick 会自动补回来
+                if (view === this) {
+                    view = null
+                    windowManager = null
+                    CastEngine.logPublic("悬浮共享提示被移除，正在恢复…")
+                }
+            }
+        }.apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(dp(11), dp(7), dp(12), dp(7))
@@ -106,7 +120,10 @@ object CastOverlay {
             wm.addView(root, params)
             view = root
             windowManager = wm
-            CastEngine.logPublic("悬浮共享提示已显示（观看端不可见）")
+            if (!announced) {
+                announced = true
+                CastEngine.logPublic("悬浮共享提示已显示（观看端不可见）")
+            }
         } catch (t: Throwable) {
             CastEngine.logPublic("悬浮提示显示失败: ${t.message}（请检查悬浮窗权限）")
         }
@@ -118,6 +135,7 @@ object CastOverlay {
         val v = view
         view = null
         windowManager = null
+        announced = false
         if (wm != null && v != null) {
             try {
                 wm.removeView(v)
