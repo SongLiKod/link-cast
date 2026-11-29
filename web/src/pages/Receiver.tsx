@@ -10,7 +10,7 @@ import { attachControlCapture, ControlInbox } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, screenshot, formatBytes, formatDuration } from "../lib/recorder";
 import { StatsSampler, type StatsSample } from "../lib/stats";
-import { getDeviceId, getDeviceName } from "../lib/device";
+import { getDeviceId, getDeviceName, getViewerDeviceId } from "../lib/device";
 import { toast } from "../lib/toast";
 import { CastCanvas, type CastFit } from "../components/CastCanvas";
 import { StatsBar } from "../components/StatsBar";
@@ -30,7 +30,7 @@ interface Link {
   inbox: ControlInbox | null;
 }
 
-const selfId = getDeviceId();
+const selfId = getViewerDeviceId();
 
 export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   // ---- UI 状态 ----
@@ -246,7 +246,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     lastJoinPwdRef.current = pwd;
     setJoining(true);
     const device: Peer = {
-      deviceId: getDeviceId(),
+      deviceId: getViewerDeviceId(),
       deviceName: getDeviceName(),
       platform: "web",
       role: "receiver",

@@ -27,7 +27,7 @@ function int(v: string | undefined, fallback: number): number {
 
 export function loadConfig(env: NodeJS.ProcessEnv = process.env): ServerConfig {
   return {
-    host: env.HOST ?? "0.0.0.0",
+    host: env.HOST ?? "::",
     port: int(env.PORT, 8787),
     roomTtlMs: int(env.ROOM_TTL_MS, ROOM_DEFAULT_TTL_MS),
     turnUrl: env.TURN_URL ?? "",

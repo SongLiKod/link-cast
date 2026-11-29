@@ -29,11 +29,34 @@ export function defaultSignalUrl(): string {
   const q = hash.indexOf("?");
   const hashParams = new URLSearchParams(q >= 0 ? hash.slice(q + 1) : "");
   const signalPort = new URLSearchParams(location.search).get("signal") ?? hashParams.get("signal");
-  if (signalPort) return `${proto}://${location.hostname}:${signalPort}`;
+  // IPv6 字面量必须带方括号，否则 URL 解析失败
+  const host = hostForUrl(location.hostname);
+  if (signalPort) return `${proto}://${host}:${signalPort}`;
   // 开发环境走 Vite 同源代理（见 vite.config.ts 的 /signal），
   // 否则 HTTPS 页面直连 ws://host:8787 会被浏览器按混合内容拦截。
   if (import.meta.env?.DEV) return `${proto}://${location.host}/signal`;
-  return `${proto}://${location.hostname || "127.0.0.1"}:8787`;
+  return `${proto}://${host || "127.0.0.1"}:8787`;
+}
+
+/** 把 IPv6 字面量转成 URL 可用的主机部分（补方括号） */
+export function hostForUrl(hostname: string): string {
+  if (!hostname) return "";
+  if (hostname.startsWith("[") || !hostname.includes(":")) return hostname;
+  return `[${hostname}]`;
+}
+
+/** 信令服务的 HTTP 基地址（用于 /net、/healthz 等 REST 接口） */
+export function signalHttpBase(): string {
+  try {
+    const u = new URL(defaultSignalUrl());
+    u.protocol = u.protocol === "wss:" ? "https:" : "http:";
+    u.pathname = "";
+    u.search = "";
+    u.hash = "";
+    return u.origin;
+  } catch {
+    return "";
+  }
 }
 
 interface Queued {

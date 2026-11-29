@@ -21,7 +21,8 @@ import { ControlInbox, applyControlFrame } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, formatBytes, formatDuration } from "../lib/recorder";
 import { sampleOutbound, StatsSampler } from "../lib/stats";
-import { getDeviceId, getDeviceName, joinUrlFor, navigate } from "../lib/device";
+import { getDeviceId, getDeviceName, joinUrlFor, joinUrlForCode, navigate } from "../lib/device";
+import { setActiveRoom } from "../lib/activeRoom";
 import { toast } from "../lib/toast";
 import { RoomInfo } from "../components/RoomInfo";
 import { PeerList } from "../components/PeerList";
@@ -133,6 +134,19 @@ export function SenderPage() {
 
   useEffect(() => {
     roomRef.current = room;
+  }, [room]);
+
+  // 把「当前房间」同步到全局：切到首页再回来不会丢会话，首页也能提示"正在投屏"
+  useEffect(() => {
+    if (!room) {
+      setActiveRoom(null);
+      return;
+    }
+    setActiveRoom({
+      roomCode: room.roomCode,
+      link: joinUrlForCode(room.roomCode),
+      viewers: room.peers.filter((p) => p.deviceId !== getDeviceId()).length,
+    });
   }, [room]);
   useEffect(() => {
     qualityIdRef.current = qualityId;

@@ -170,7 +170,7 @@ object ViewerEngine {
             return
         }
 
-        val url = "ws://$host:8787"
+        val url = "ws://${Hosts.forUrl(host)}:8787"
         log("连接信令 $url")
         signaling = SignalingClient(url, { type, payload -> handleSignal(type, payload) }, { status -> onSignalStatus(status) })
         signaling?.connect()

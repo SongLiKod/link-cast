@@ -28,6 +28,11 @@ export default defineConfig({
         ws: true,
         changeOrigin: true,
       },
+      // 本机地址清单（首页展示可访问的 IPv4/IPv6/域名）
+      "/net": {
+        target: "http://127.0.0.1:8787",
+        changeOrigin: true,
+      },
     },
   },
   build: {

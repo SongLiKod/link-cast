@@ -16,6 +16,7 @@ import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
 import android.widget.ImageView
+import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import android.widget.Toast
@@ -68,6 +69,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private var danmakuEnabled = true
     private lateinit var ivCapturePreview: ImageView
     private lateinit var tvParams: TextView
+    private lateinit var llAddresses: LinearLayout
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -135,6 +137,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvSharingBanner = findViewById(R.id.tvSharingBanner)
         ivCapturePreview = findViewById(R.id.ivCapturePreview)
         tvParams = findViewById(R.id.tvParams)
+        llAddresses = findViewById(R.id.llAddresses)
+        findViewById<Button>(R.id.btnRefreshNet).setOnClickListener { refreshAddresses() }
 
         etHost.setText(prefs.getString("host", ""))
         etReceiver.setText(prefs.getString("receiver", ""))
@@ -223,6 +227,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         super.onResume()
         refreshA11yButton()
         refreshParamsSummary()
+        refreshAddresses()
         if (CastEngine.isRunning()) CastOverlay.show(this)
     }
 
@@ -245,6 +250,78 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         val bitrate = prefs.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
         val bitrateLabel = if (bitrate > 0) " · ${bitrate / 1000}Mbps" else ""
         tvParams.text = "当前参数：$quality · ${fps}fps$bitrateLabel · $codec · $transport（点「投屏设置」修改）"
+    }
+
+    /** 读取并显示本机可访问地址（IPv4 多个 / IPv6 / 域名），点「复制」直接给观看端 */
+    private fun refreshAddresses() {
+        if (!::llAddresses.isInitialized) return
+        llAddresses.removeAllViews()
+        val host = Hosts.bare(hostInput())
+        if (host.isEmpty()) {
+            addAddressRow("请先在上方填写电脑地址（运行信令服务的 IP）", null)
+            return
+        }
+        addAddressRow("正在读取 $host 的可访问地址…", null)
+        Thread {
+            val list = NetInfo.fetch(host)
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                llAddresses.removeAllViews()
+                if (list.isEmpty()) {
+                    addAddressRow("没有读到地址（确认电脑已启动、8787 端口可访问）", null)
+                } else {
+                    list.forEach { a ->
+                        val label = buildString {
+                            append(a.family)
+                            append("  ")
+                            append(a.host)
+                            if (a.linkLocal) append("（链路本地）")
+                            append("  ")
+                            append(a.iface)
+                        }
+                        addAddressRow(label, a.webUrl)
+                    }
+                }
+            }
+        }.start()
+    }
+
+    private fun addAddressRow(label: String, copyText: String?) {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = android.view.Gravity.CENTER_VERTICAL
+            setPadding(0, 4, 0, 4)
+        }
+        row.addView(
+            TextView(this).apply {
+                text = label
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lc_text2))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            },
+        )
+        if (copyText != null) {
+            row.addView(
+                Button(this).apply {
+                    text = "复制"
+                    textSize = 10f
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding(16, 0, 16, 0)
+                    layoutParams = LinearLayout.LayoutParams(
+                        LinearLayout.LayoutParams.WRAP_CONTENT,
+                        32,
+                    )
+                    setOnClickListener {
+                        val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+                        cm.setPrimaryClip(android.content.ClipData.newPlainText("LinkCast", copyText))
+                        Toast.makeText(this@MainActivity, "已复制：$copyText", Toast.LENGTH_SHORT).show()
+                    }
+                },
+            )
+        }
+        llAddresses.addView(row)
     }
 
     override fun onStop() {
@@ -321,9 +398,14 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     private fun normalizeHost(raw: String): String? {
         if (raw.isBlank()) return null
-        val withScheme =
-            if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "http://$raw"
-        return runCatching { Uri.parse(withScheme).host }.getOrNull()
+        val s = raw.trim()
+            .removePrefix("http://")
+            .removePrefix("https://")
+            .trimEnd('/')
+        // IPv6：[a:b::1] / [a:b::1]:8787 / 裸 a:b::1（不带端口）
+        if (s.startsWith("[")) return s.substringAfter("[").substringBefore("]")
+        if (s.count { it == ':' } >= 2) return Hosts.bare(s)
+        return runCatching { Uri.parse("http://$s").host }.getOrNull()
     }
 
     private fun onCreateClicked() {

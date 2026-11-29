@@ -546,7 +546,7 @@ object CastEngine {
     // ---------- 信令 ----------
 
     private fun connectSignaling() {
-        val url = "ws://$hostIp:8787"
+        val url = "ws://${Hosts.forUrl(hostIp)}:8787"
         log("连接信令 $url")
         signaling = SignalingClient(
             url,
@@ -580,7 +580,7 @@ object CastEngine {
 
     /** 接收页链接：允许自定义基址，留空时回落到 https://<电脑地址>:5173（Web 端已启用 HTTPS） */
     private fun receiverLink(code: String): String {
-        val base = receiverBase.trimEnd('/', '#').ifBlank { "https://$hostIp:5173" }
+        val base = receiverBase.trimEnd('/', '#').ifBlank { "https://${Hosts.forUrl(hostIp)}:5173" }
         return "$base/#/join?code=$code"
     }
 

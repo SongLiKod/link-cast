@@ -47,10 +47,15 @@ export function App() {
   const isSend = route.path === "/send";
   const isRecv = route.path.startsWith("/join") || route.path.startsWith("/j/");
 
-  let page: JSX.Element;
-  if (isSend) page = <SenderPage />;
-  else if (isRecv) page = <ReceiverPage route={route} />;
-  else page = <HomePage />;
+  // 发送页常驻：切到首页/观看页时只隐藏不卸载，投屏会话（采集流 + 房间）不会中断
+  const [senderMounted, setSenderMounted] = useState(isSend);
+  useEffect(() => {
+    if (isSend) setSenderMounted(true);
+  }, [isSend]);
+
+  let page: JSX.Element | null = null;
+  if (isRecv) page = <ReceiverPage route={route} />;
+  else if (!isSend) page = <HomePage />;
 
   return (
     <div className="app-shell">
@@ -82,6 +87,11 @@ export function App() {
         </div>
       </header>
 
+      {senderMounted && (
+        <div style={{ display: isSend ? "block" : "none" }} aria-hidden={!isSend}>
+          <SenderPage />
+        </div>
+      )}
       {page}
 
       <div className="toast-wrap" aria-live="polite">

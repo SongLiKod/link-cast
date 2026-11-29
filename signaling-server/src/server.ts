@@ -5,6 +5,7 @@
  */
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { promises as dnsPromise } from "node:dns";
+import { networkInterfaces, hostname as osHostname } from "node:os";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import {
@@ -75,12 +76,63 @@ async function resolveMdnsCandidate(candidate: string): Promise<string> {
   return parts.join(" ");
 }
 
+/** 本机可访问地址清单（首页展示 / 复制给观看端） */
+export function netInfo(webPort: string, signalPort: number): {
+  ok: true;
+  hostname: string;
+  webPort: string;
+  signalPort: number;
+  addresses: Array<{
+    iface: string;
+    family: "IPv4" | "IPv6";
+    address: string;
+    host: string;
+    linkLocal: boolean;
+    webUrl: string;
+    signalUrl: string;
+  }>;
+} {
+  const addresses: Array<{
+    iface: string;
+    family: "IPv4" | "IPv6";
+    address: string;
+    host: string;
+    linkLocal: boolean;
+    webUrl: string;
+    signalUrl: string;
+  }> = [];
+  for (const [iface, list] of Object.entries(networkInterfaces())) {
+    for (const a of list ?? []) {
+      if (a.internal) continue;
+      const isV6 = a.family === "IPv6" || (a.family as unknown as number) === 6;
+      const address = a.address;
+      // IPv6 字面量在 URL 里必须加方括号
+      const host = isV6 ? `[${address}]` : address;
+      const linkLocal = isV6 && /^fe80:/i.test(address);
+      addresses.push({
+        iface,
+        family: isV6 ? "IPv6" : "IPv4",
+        address,
+        host,
+        linkLocal,
+        webUrl: `https://${host}:${webPort}/`,
+        signalUrl: `ws://${host}:${signalPort}`,
+      });
+    }
+  }
+  // 排序：IPv4 优先 → 全局 IPv6 → 链路本地 IPv6
+  const rank = (a: { family: string; linkLocal: boolean }) => (a.family === "IPv4" ? 0 : a.linkLocal ? 2 : 1);
+  addresses.sort((x, y) => rank(x) - rank(y) || x.iface.localeCompare(y.iface));
+  return { ok: true, hostname: osHostname(), webPort, signalPort, addresses };
+}
+
 export function createAppServer(config: ServerConfig): AppServer {
   const log = createLogger(config.logLevel, "signaling");
   const rooms = new RoomRegistry();
   const connBySocket = new Map<WebSocket, ClientConn>();
   const connByDevice = new Map<string, ClientConn>();
   const entitlements = new Map<string, Entitlement>();
+  let listeningPort = 0;
 
   // 限流：加入总频率 60/分钟/来源；**无效房间码/密码** 10 次/分钟/来源（防爆破，§6.8）；
   // 连接级消息速率
@@ -94,6 +146,15 @@ export function createAppServer(config: ServerConfig): AppServer {
     res.setHeader("content-type", "application/json; charset=utf-8");
     if (url === "/healthz") {
       res.end(JSON.stringify({ ok: true, rooms: rooms.size, peers: connByDevice.size, uptime: process.uptime() }));
+      return;
+    }
+    if (url === "/net" || url.startsWith("/net?")) {
+      // 本机所有可访问地址（IPv4 多个 / IPv6 / 主机名），供首页展示与复制
+      res.setHeader("access-control-allow-origin", "*");
+      res.setHeader("cache-control", "no-store");
+      const q = new URL(url, "http://localhost").searchParams;
+      const webPort = (q.get("webPort") ?? "5173").replace(/\D/g, "") || "5173";
+      res.end(JSON.stringify(netInfo(webPort, listeningPort || config.port)));
       return;
     }
     if (url === "/stats") {
@@ -641,6 +702,13 @@ export function createAppServer(config: ServerConfig): AppServer {
         };
         const onError = (err: Error) => {
           cleanup();
+          // 默认监听 "::" 以同时支持 IPv6 与 IPv4；系统禁用 IPv6 时回落到 0.0.0.0
+          const code = (err as NodeJS.ErrnoException).code;
+          if (host === "::" && (code === "EADDRNOTAVAIL" || code === "EAFNOSUPPORT" || code === "EINVAL")) {
+            log.warn("IPv6 不可用，改用 0.0.0.0 监听", { error: err.message });
+            listen(port, "0.0.0.0").then(resolve, reject);
+            return;
+          }
           reject(err);
         };
         http.once("error", onError);
@@ -649,6 +717,7 @@ export function createAppServer(config: ServerConfig): AppServer {
         http.listen(port, host, () => {
           cleanup();
           const addr = http.address() as AddressInfo;
+          listeningPort = addr.port;
           log.info(`listening on ${host}:${addr.port}`);
           resolve(addr.port);
         });

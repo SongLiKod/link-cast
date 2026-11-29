@@ -166,6 +166,34 @@
                     android:textColor="@color/lc_text2"
                     android:textSize="11sp" />
 
+                <TextView
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:text="可访问地址（观看端任选其一，IPv4/IPv6 均可）"
+                    android:textColor="@color/lc_text"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:id="@+id/llAddresses"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:orientation="vertical" />
+
+                <Button
+                    android:id="@+id/btnRefreshNet"
+                    android:layout_width="wrap_content"
+                    android:layout_height="36dp"
+                    android:layout_marginTop="4dp"
+                    android:minWidth="0dp"
+                    android:paddingHorizontal="12dp"
+                    android:text="刷新地址"
+                    android:textAllCaps="false"
+                    android:textSize="11sp"
+                    style="@style/Widget.MaterialComponents.Button.TextButton" />
+
                 <Button
                     android:id="@+id/btnBackground"
                     android:layout_width="match_parent"

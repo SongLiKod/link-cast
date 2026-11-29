@@ -1,4 +1,5 @@
 /** 设备标识与名称：本地生成并持久化（§6.2 Peer 身份） */
+import { getActiveRoom } from "./activeRoom";
 
 declare global {
   interface Window {
@@ -39,6 +40,15 @@ export function getDeviceName(): string {
 
 export function setDeviceName(name: string): void {
   localStorage.setItem(NAME_KEY, name.trim() || defaultDeviceName());
+}
+
+/**
+ * 观看端设备 id：本标签页正在投屏时加后缀，避免同一浏览器里
+ * 「发送端常驻 + 打开观看页」用同一个 deviceId 互相顶掉连接。
+ */
+export function getViewerDeviceId(): string {
+  const base = getDeviceId();
+  return getActiveRoom() ? `${base}-v` : base;
 }
 
 function defaultDeviceName(): string {
