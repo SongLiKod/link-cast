@@ -10,6 +10,8 @@ import android.media.projection.MediaProjectionManager
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
+import android.os.PowerManager
+import android.provider.Settings
 import android.widget.Button
 import android.widget.CheckBox
 import android.widget.EditText
@@ -147,6 +149,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             refreshA11yButton()
             ControlInjector.openSettings(this)
         }
+        findViewById<Button>(R.id.btnBackground).setOnClickListener { showBackgroundSettings() }
         findViewById<Button>(R.id.btnJoin).setOnClickListener { startViewer(etJoin.text.toString()) }
         findViewById<Button>(R.id.btnScan).setOnClickListener {
             if (CastEngine.isRunning()) {
@@ -200,6 +203,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onResume() {
         super.onResume()
         refreshA11yButton()
+        if (CastEngine.isRunning()) CastOverlay.show(this)
     }
 
     override fun onStop() {
@@ -299,7 +303,92 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             Toast.makeText(this, "已在投屏中", Toast.LENGTH_SHORT).show()
             return
         }
+        ensureOverlayThenStart()
+    }
 
+    /** 悬浮共享提示只在本机显示（FLAG_SECURE，不进入观看端画面） */
+    private fun ensureOverlayThenStart() {
+        if (CastOverlay.canDraw(this)) {
+            ensureBatteryThenStart()
+            return
+        }
+        AlertDialog.Builder(this)
+            .setTitle("开启悬浮共享提示")
+            .setMessage(
+                "开启后，即使你切到视频 App、全屏播放，也能在屏幕左上角看到「正在共享屏幕」。\n\n" +
+                    "该提示只在本机显示，不会出现在观看端画面里。",
+            )
+            .setPositiveButton("去开启") { _, _ -> CastOverlay.requestPermission(this) }
+            .setNegativeButton("仍然投屏") { _, _ -> ensureBatteryThenStart() }
+            .setOnCancelListener { ensureBatteryThenStart() }
+            .show()
+    }
+
+    /** 电池优化白名单：避免后台/视频全屏时被系统回收 */
+    private fun ensureBatteryThenStart() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val ignoring = pm.isIgnoringBatteryOptimizations(packageName)
+        if (ignoring || prefs.getBoolean("bgPrompted", false)) {
+            startShareFlow()
+            return
+        }
+        prefs.edit().putBoolean("bgPrompted", true).apply()
+        AlertDialog.Builder(this)
+            .setTitle("允许后台稳定运行")
+            .setMessage(
+                "视频全屏或切到后台时，系统可能回收采集服务导致观看端断流。\n\n" +
+                    "建议允许忽略电池优化，并在系统设置中允许自启动/后台运行（小米、华为、OPPO 等尤其需要）。",
+            )
+            .setPositiveButton("去设置") { _, _ -> openBatterySettings() }
+            .setNegativeButton("仍然投屏") { _, _ -> startShareFlow() }
+            .setOnCancelListener { startShareFlow() }
+            .show()
+    }
+
+    private fun openBatterySettings() {
+        try {
+            startActivity(
+                Intent(
+                    Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                    Uri.parse("package:$packageName"),
+                ),
+            )
+        } catch (_: Exception) {
+            try {
+                startActivity(Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
+            } catch (_: Exception) {
+                /* noop */
+            }
+        }
+    }
+
+    private fun showBackgroundSettings() {
+        val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
+        val overlay = CastOverlay.canDraw(this)
+        val battery = pm.isIgnoringBatteryOptimizations(packageName)
+        AlertDialog.Builder(this)
+            .setTitle("后台运行与悬浮提示")
+            .setMessage(
+                "悬浮共享提示：${if (overlay) "已开启" else "未开启"}\n" +
+                    "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
+                    "悬浮提示仅本机可见；后台白名单可降低视频全屏/切后台时被系统回收的概率。",
+            )
+            .setItems(
+                arrayOf("开启悬浮共享提示（观看端不可见）", "允许忽略电池优化", "打开应用系统设置"),
+            ) { _, which ->
+                when (which) {
+                    0 -> CastOverlay.requestPermission(this)
+                    1 -> openBatterySettings()
+                    2 -> startActivity(
+                        Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
+                    )
+                }
+            }
+            .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    private fun startShareFlow() {
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
             needed += Manifest.permission.POST_NOTIFICATIONS

@@ -169,6 +169,7 @@ object CastEngine {
         } catch (e: Exception) {
             log("WebRTC 初始化失败: ${e.message}")
             running = false
+            stopShareService()
             main.post { listener?.onRoomClosed("WebRTC 初始化失败") }
             return
         }
@@ -196,6 +197,7 @@ object CastEngine {
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
             stopInternal(leaveRoom = false, stopProjection = true)
+            stopShareService()
             main.post { listener?.onRoomClosed("屏幕采集失败") }
             return
         }
@@ -212,6 +214,7 @@ object CastEngine {
                 if (!running) return@post // 主动停止流程已自行清理，避免重复 teardown
                 log("系统停止了屏幕采集")
                 stopInternal(leaveRoom = true, stopProjection = false)
+                stopShareService()
                 listener?.onRoomClosed("采集已停止")
             }
         }
@@ -222,7 +225,14 @@ object CastEngine {
         if (!running) return
         log("用户停止投屏")
         stopInternal(leaveRoom = true, stopProjection = true)
+        stopShareService()
         main.post { listener?.onRoomClosed("已停止") }
+    }
+
+    /** 采集失败/房间结束/用户停止时，结束后台服务与悬浮提示 */
+    private fun stopShareService() {
+        val ctx = appCtx ?: return
+        runCatching { ctx.stopService(Intent(ctx, ScreenShareService::class.java)) }
     }
 
     private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean) {
@@ -557,6 +567,7 @@ object CastEngine {
                 val reason = payload.optString("reason", "ended")
                 log("房间已结束：$reason")
                 stopInternal(leaveRoom = false, stopProjection = true)
+                stopShareService()
                 main.post { listener?.onRoomClosed(reason) }
             }
 
@@ -564,6 +575,7 @@ object CastEngine {
                 val reason = payload.optString("reason", "kicked")
                 log("已被移出房间：$reason")
                 stopInternal(leaveRoom = false, stopProjection = true)
+                stopShareService()
                 main.post { listener?.onRoomClosed(reason) }
             }
 
@@ -581,6 +593,7 @@ object CastEngine {
                 } else if (roomCode.isEmpty() && code in 6000..6999) {
                     // 首次创建失败（如自定义房间号被占用/格式错误）
                     stopInternal(leaveRoom = false, stopProjection = true)
+                    stopShareService()
                     main.post { listener?.onRoomClosed(msg) }
                 }
             }

@@ -12,6 +12,12 @@
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- WebRTC 远端声音播放需要调整音频模式 -->
     <uses-permission android:name="android.permission.MODIFY_AUDIO_SETTINGS" />
+    <!-- 被控注入：只有在用户于系统设置里手动开启后才生效 -->
+    <uses-permission android:name="android.permission.SYSTEM_ALERT_WINDOW" />
+    <!-- 后台投屏稳定：保持 CPU 唤醒，避免视频全屏/息屏时采集被挂起 -->
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+    <!-- 引导用户把 App 加入电池优化白名单 -->
+    <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <!-- 扫码加入房间（zxing 内置相机界面会运行时申请） -->
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature
@@ -52,6 +58,7 @@
         <service
             android:name=".ScreenShareService"
             android:exported="false"
+            android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
 
         <!-- 被控注入：只有在用户于系统设置里手动开启后才生效 -->

@@ -156,6 +156,16 @@
                     android:text="@string/privacy_notice"
                     android:textColor="@color/lc_info"
                     android:textSize="11sp" />
+
+                <Button
+                    android:id="@+id/btnBackground"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="后台运行与悬浮提示设置"
+                    android:textAllCaps="false"
+                    android:textSize="12sp"
+                    style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
             </LinearLayout>
 
             <!-- 加入观看卡：房间码 / 接收页链接 / 扫码 -->

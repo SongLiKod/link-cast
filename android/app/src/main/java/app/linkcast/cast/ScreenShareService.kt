@@ -1,5 +1,6 @@
 package app.linkcast.cast
 
+import android.annotation.SuppressLint
 import android.app.Activity
 import android.app.Notification
 import android.app.NotificationChannel
@@ -11,19 +12,47 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 
 /**
  * 投屏前台服务：持有 MediaProjection 生命周期（Android 14+ 要求
  * mediaProjection 类型前台服务运行期间才能采集），并在通知上提供「停止」。
+ * 同时持有 WakeLock 并尽量保持后台运行，避免视频全屏/切后台时采集中断。
  */
 class ScreenShareService : Service() {
 
     companion object {
         const val CHANNEL_ID = "linkcast_cast"
         const val NOTIF_ID = 42
+        private const val NOTIF_INTERRUPTED_ID = 43
     }
 
+    private var wakeLock: PowerManager.WakeLock? = null
+
     override fun onBind(intent: Intent?): IBinder? = null
+
+    override fun onCreate() {
+        super.onCreate()
+        createChannel()
+    }
+
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWakeLock() {
+        if (wakeLock?.isHeld == true) return
+        val pm = getSystemService(PowerManager::class.java)
+        wakeLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "LinkCast:cast").apply {
+            setReferenceCounted(false)
+            acquire()
+        }
+        CastEngine.logPublic("后台保持唤醒已启用")
+    }
+
+    private fun releaseWakeLock() {
+        wakeLock?.let {
+            if (it.isHeld) it.release()
+        }
+        wakeLock = null
+    }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
@@ -33,35 +62,58 @@ class ScreenShareService : Service() {
             startForeground(NOTIF_ID, buildNotification())
         }
 
+        // 系统重启服务但没有有效采集授权：提示用户重新开始，而不是静默失败
+        if (intent == null) {
+            CastOverlay.hide()
+            releaseWakeLock()
+            notifyInterrupted()
+            stopSelf()
+            return START_NOT_STICKY
+        }
+
         // 通知栏「停止」
-        if (intent?.action == ACTION_STOP) {
+        if (intent.action == ACTION_STOP) {
+            CastOverlay.hide()
+            releaseWakeLock()
             CastEngine.stopByUser()
             stopSelf()
             return START_NOT_STICKY
         }
 
-        val resultCode = intent?.getIntExtra("resultCode", Activity.RESULT_CANCELED) ?: Activity.RESULT_CANCELED
+        val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
         val data: Intent? =
-            if (Build.VERSION.SDK_INT >= 33) intent?.getParcelableExtra("data", Intent::class.java)
-            else intent?.getParcelableExtra("data")
-        val host = intent?.getStringExtra("host") ?: ""
-        val name = intent?.getStringExtra("deviceName") ?: "Android 手机"
-        val receiverUrl = intent?.getStringExtra("receiverUrl") ?: ""
-        val systemAudio = intent?.getBooleanExtra("systemAudio", false) ?: false
-        val roomCodeInput = intent?.getStringExtra("roomCode") ?: ""
+            if (Build.VERSION.SDK_INT >= 33) intent.getParcelableExtra("data", Intent::class.java)
+            else intent.getParcelableExtra("data")
+        val host = intent.getStringExtra("host") ?: ""
+        val name = intent.getStringExtra("deviceName") ?: "Android 手机"
+        val receiverUrl = intent.getStringExtra("receiverUrl") ?: ""
+        val systemAudio = intent.getBooleanExtra("systemAudio", false)
+        val roomCodeInput = intent.getStringExtra("roomCode") ?: ""
 
         if (resultCode != Activity.RESULT_OK || data == null || host.isEmpty()) {
             CastEngine.listener?.onLog("服务参数缺失，停止")
+            CastOverlay.hide()
+            releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
 
+        acquireWakeLock()
+        CastOverlay.show(this)
         CastEngine.start(applicationContext, data, host, name, receiverUrl, systemAudio, roomCodeInput)
-        return START_NOT_STICKY
+        return START_STICKY
+    }
+
+    override fun onTaskRemoved(rootIntent: Intent?) {
+        // 用户从最近任务划掉 App 时不结束投屏服务
+        CastEngine.logPublic("App 任务被移除，投屏服务继续在后台运行")
+        super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
+        CastOverlay.hide()
+        releaseWakeLock()
         if (CastEngine.isRunning()) {
             CastEngine.stopByUser()
         }
@@ -76,6 +128,13 @@ class ScreenShareService : Service() {
             nm.createNotificationChannel(channel)
         }
     }
+
+    private fun contentIntent(): PendingIntent = PendingIntent.getActivity(
+        this,
+        2,
+        Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+        PendingIntent.FLAG_IMMUTABLE,
+    )
 
     private fun buildNotification(): Notification {
         val stopIntent = PendingIntent.getService(
@@ -93,11 +152,33 @@ class ScreenShareService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("LinkCast 正在共享屏幕")
-            .setContentText("观看端可通过房间码/链接加入 · 点击停止")
+            .setContentText("后台运行中 · 观看端可通过房间码/链接加入")
+            .setContentIntent(contentIntent())
             .setOngoing(true)
+            .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
             .addAction(Notification.Action.Builder(null, "停止", stopIntent).build())
             .build()
+    }
+
+    private fun notifyInterrupted() {
+        val nm = getSystemService(NotificationManager::class.java)
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this)
+        }
+        nm.notify(
+            NOTIF_INTERRUPTED_ID,
+            builder
+                .setSmallIcon(android.R.drawable.ic_menu_slideshow)
+                .setContentTitle("投屏已被系统中断")
+                .setContentText("点击返回 App 重新开始共享")
+                .setContentIntent(contentIntent())
+                .setAutoCancel(true)
+                .build(),
+        )
     }
 
     private val ACTION_STOP = "app.linkcast.cast.STOP"
