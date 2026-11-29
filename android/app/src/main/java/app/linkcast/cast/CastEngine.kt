@@ -101,6 +101,7 @@ object CastEngine {
     private var running = false
 
     private val pcs = mutableMapOf<String, PeerConnection>()
+    private val senders = mutableMapOf<String, org.webrtc.RtpSender>()
     private val channels = mutableMapOf<String, MutableMap<String, DataChannel>>()
     private val viewers = mutableMapOf<String, JSONObject>()
     private val lastBytes = mutableMapOf<String, Pair<Long, Long>>() // peerId → (bytes, ts)
@@ -139,24 +140,23 @@ object CastEngine {
 
     private fun onCaptureFrame(frame: VideoFrame) {
         framesSeen++
+        // 只有在「采集预览」可见（App 在前台）时才做帧采样。
+        // 每帧 toI420 需要 GPU 回读，放在采集线程上会周期性卡住编码（表现为一秒一卡），
+        // 所以后台投屏时一律不采样。
+        val preview = previewListener ?: return
         val now = System.currentTimeMillis()
-        if (now - lastSampleAt < 1000) return // 每秒采样一次
+        if (now - lastSampleAt < 2000) return // 2 秒采样一次
         lastSampleAt = now
 
-        val wantPreview = previewListener != null
-        if (!wantPreview && pcs.isEmpty()) return // 没有观看端也不需要预览时不采样
-
-        val sample = runCatching { sampleFrame(frame, wantPreview) }.getOrNull() ?: return
-        if (wantPreview) {
-            sample.bitmap?.let { bmp -> main.post { previewListener?.invoke(bmp, sample.mean) } }
-        }
+        val sample = runCatching { sampleFrame(frame, true) }.getOrNull() ?: return
+        sample.bitmap?.let { bmp -> main.post { preview.invoke(bmp, sample.mean) } }
         // 连续 10 秒几乎全黑 → 采到的内容本身就是黑的（DRM/安全图层），不是传输问题
         if (sample.mean <= 6) darkSamples++ else darkSamples = 0
-        if (darkSamples >= 10 && now - lastDarkLogAt > 30_000) {
+        if (darkSamples >= 5 && now - lastDarkLogAt > 30_000) {
             lastDarkLogAt = now
             log(
-                "采集画面几乎全黑（平均亮度 ${sample.mean}/255，已持续 ${darkSamples}s）：" +
-                    "请对照首页「采集预览」——预览也黑说明这段内容系统禁止采集（DRM/安全图层），不是传输问题",
+                "采集画面几乎全黑（平均亮度 ${sample.mean}/255）：" +
+                    "若手机屏幕正常显示，说明这段内容系统禁止采集（DRM/安全图层），不是传输问题",
             )
         }
     }
@@ -293,6 +293,9 @@ object CastEngine {
             capturer = screenCapturer
             screenCapturer.initialize(textureHelper, ctx.applicationContext, videoSource!!.capturerObserver)
             screenCapturer.startCapture(w, h, 30)
+            // 关键：限制源的输出帧率。高刷屏（90/120Hz）会给编码器灌 90~120fps，
+            // 直接把编码线程打满，表现为画面一顿一顿；这里统一压到 30fps。
+            runCatching { videoSource?.adaptOutputFormat(w, h, 30) }
             projection = screenCapturer.mediaProjection
             SystemAudioCapture.configure(projection, wantSystemAudio)
             videoTrack = factory!!.createVideoTrack("screen", videoSource)
@@ -350,6 +353,7 @@ object CastEngine {
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
         for ((_, pc) in pcs) runCatching { pc.close() }
         pcs.clear()
+        senders.clear()
         channels.values.forEach { map -> map.values.forEach { runCatching { it.close() } } }
         channels.clear()
         viewers.clear()
@@ -410,14 +414,15 @@ object CastEngine {
         CastOverlay.show(ctx)
     }
 
-    /** 采集分辨率：取当前显示尺寸，长边封顶 1920（1080p 免费档，§6.3） */
+    /** 采集分辨率：取当前显示尺寸，长边封顶（清晰优先 1920 / 流畅优先 1280） */
     private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
         val dm = ctx.resources.displayMetrics
         var w = dm.widthPixels and 1.inv()
         var h = dm.heightPixels and 1.inv()
         val longSide = maxOf(w, h)
-        if (longSide > 1920) {
-            val scale = 1920f / longSide
+        val cap = maxLongSide(ctx)
+        if (longSide > cap) {
+            val scale = cap.toFloat() / longSide
             w = (w * scale).toInt() and 1.inv()
             h = (h * scale).toInt() and 1.inv()
         }
@@ -425,6 +430,14 @@ object CastEngine {
         if (h <= 0) h = 1280
         return w to h
     }
+
+    /** 画质档位：hd=清晰优先(长边 1920)，smooth=流畅优先(长边 1280) */
+    private fun maxLongSide(ctx: Context): Int =
+        if (ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
+                .getString("castQuality", "hd") == "smooth"
+        ) 1280 else 1920
+
+    private fun isSmoothQuality(ctx: Context): Boolean = maxLongSide(ctx) < 1920
 
     /**
      * 屏幕旋转/分屏时调整采集分辨率（§7.3.2）。
@@ -816,7 +829,7 @@ object CastEngine {
             registerChannel(peerId, label, ch)
         }
 
-        pc.addTrack(track, listOf(STREAM_ID))
+        pc.addTrack(track, listOf(STREAM_ID))?.let { senders[peerId] = it }
         // 系统声音：与画面同流，接收页 <video> 同时拿到 audio 轨
         audioTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
 
@@ -845,10 +858,40 @@ object CastEngine {
 
     private fun closePc(peerId: String) {
         pcs.remove(peerId)?.let { runCatching { it.close() } }
+        senders.remove(peerId)
         channels.remove(peerId)?.values?.forEach { runCatching { it.close() } }
         fileReceivers.remove(peerId)?.close()
         lastBytes.remove(peerId)
         pendingIce.remove(peerId)
+    }
+
+    /**
+     * 编码参数调优（流畅度关键）：
+     * - maxFramerate=30：不让编码器去追高刷屏的 90/120fps；
+     * - maxBitrate：给 1080p 一个合理上限，避免 BWE 冲太高后丢包/抖动；
+     * - MAINTAIN_FRAMERATE：带宽/CPU 不足时优先降分辨率保帧率（画面顺滑，而不是掉帧）。
+     */
+    private fun applySenderParams(peerId: String) {
+        val sender = senders[peerId] ?: return
+        val ctx = appCtx ?: return
+        val maxKbps = if (isSmoothQuality(ctx)) 1800 else 4000
+        try {
+            val params = sender.parameters ?: return
+            params.degradationPreference = org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            for (enc in params.encodings) {
+                enc.maxFramerate = 30
+                enc.maxBitrateBps = maxKbps * 1000
+                enc.minBitrateBps = 300 * 1000
+                enc.networkPriority = 1
+            }
+            val ok = sender.setParameters(params)
+            log(
+                if (ok) "[$peerId] 编码参数已优化：30fps / 上限 ${maxKbps}kbps / 帧率优先"
+                else "[$peerId] 编码参数被拒绝（继续使用默认值）",
+            )
+        } catch (t: Throwable) {
+            log("[$peerId] 编码参数设置失败: ${t.message}")
+        }
     }
 
     /** answer 就绪后补投此前缓存的远端候选 */
@@ -876,7 +919,10 @@ object CastEngine {
                 // 会话地图为主线程约束：统一切回主线程处理
                 main.post {
                     when (newState) {
-                        PeerConnection.PeerConnectionState.CONNECTED -> relayRequested.remove(peerId)
+                        PeerConnection.PeerConnectionState.CONNECTED -> {
+                            relayRequested.remove(peerId)
+                            applySenderParams(peerId)
+                        }
 
                         PeerConnection.PeerConnectionState.FAILED -> {
                             if (!running || !pcs.containsKey(peerId)) return@post
@@ -953,6 +999,19 @@ object CastEngine {
         return created
     }
 
+    /** 画质受限原因（cpu / bandwidth / other / none），变化时写日志，用于判断卡顿来源 */
+    private var lastLimitReason = ""
+
+    private fun reportLimitation(reason: String) {
+        if (reason.isEmpty() || reason == lastLimitReason) return
+        lastLimitReason = reason
+        when (reason) {
+            "cpu" -> log("画质受限：手机编码跟不上（CPU），建议在「投屏设置」里选流畅优先（720p）")
+            "bandwidth" -> log("画质受限：网络带宽不足（bandwidth），建议靠近路由器或用 5G Wi-Fi")
+            "none" -> log("画质受限解除，编码恢复正常")
+        }
+    }
+
     private fun sendOn(ch: DataChannel, text: String) {
         if (ch.state() != DataChannel.State.OPEN) return
         val buf = ByteBuffer.wrap(text.toByteArray())
@@ -985,6 +1044,7 @@ object CastEngine {
             var fps = 0
             var codecId = ""
             var rtt = 0
+            var limitReason = ""
             for (s in stats.values) {
                 val m = s.members
                 when (s.type) {
@@ -994,6 +1054,7 @@ object CastEngine {
                             bytes = (m["bytesSent"] as? Number)?.toLong() ?: 0L
                             fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
                             codecId = m["codecId"] as? String ?: codecId
+                            limitReason = (m["qualityLimitationReason"] as? String) ?: ""
                         }
                     }
 
@@ -1005,6 +1066,7 @@ object CastEngine {
                     }
                 }
             }
+            reportLimitation(limitReason)
             val codecName = (codecMap[codecId] ?: "").substringAfter("/")
             val now = System.currentTimeMillis()
             val prev = lastBytes[peerId]

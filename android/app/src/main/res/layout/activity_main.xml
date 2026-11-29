@@ -162,7 +162,7 @@
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="后台运行与悬浮提示设置"
+                    android:text="投屏设置（画质 / 后台 / 悬浮提示）"
                     android:textAllCaps="false"
                     android:textSize="12sp"
                     style="@style/Widget.MaterialComponents.Button.OutlinedButton" />

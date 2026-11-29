@@ -383,17 +383,20 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         val overlayPermission = CastOverlay.canDraw(this)
         val battery = pm.isIgnoringBatteryOptimizations(packageName)
         val modeLabel = CastOverlay.modeLabel(this)
+        val smooth = prefs.getString("castQuality", "hd") == "smooth"
         AlertDialog.Builder(this)
-            .setTitle("后台运行与悬浮提示")
+            .setTitle("投屏设置（画质 / 后台 / 悬浮提示）")
             .setMessage(
-                "悬浮共享提示：$modeLabel\n" +
+                "画面质量：${if (smooth) "流畅优先（720p / 30fps）" else "清晰优先（1080p / 30fps）"}\n" +
+                    "悬浮共享提示：$modeLabel\n" +
                     "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
-                    "说明：Android 只允许用 FLAG_SECURE 把窗口从录制中剔除，被剔除的区域在观看端必然是黑色，" +
-                    "无法既本机可见又完全不影响画面。默认关闭；需要时可选小圆点或文字条。\n" +
-                    "关闭后投屏状态可在通知栏和本页顶部横幅确认。",
+                    "画质档位在下次开始投屏时生效；网络差/手机较旧建议选流畅优先。\n" +
+                    "悬浮提示说明：Android 只允许用 FLAG_SECURE 把窗口从录制中剔除，被剔除的区域在观看端必然是黑色，" +
+                    "无法既本机可见又完全不影响画面，默认关闭。",
             )
             .setItems(
                 arrayOf(
+                    if (smooth) "切换为清晰优先（1080p）" else "切换为流畅优先（720p，更顺滑）",
                     "切换悬浮提示样式（关闭 / 小圆点 / 文字条）",
                     "允许忽略电池优化",
                     "打开应用系统设置",
@@ -402,6 +405,16 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             ) { _, which ->
                 when (which) {
                     0 -> {
+                        val next = if (smooth) "hd" else "smooth"
+                        prefs.edit().putString("castQuality", next).apply()
+                        Toast.makeText(
+                            this,
+                            if (next == "smooth") "已设为流畅优先，下次投屏生效" else "已设为清晰优先，下次投屏生效",
+                            Toast.LENGTH_LONG,
+                        ).show()
+                    }
+
+                    1 -> {
                         val next = when (CastOverlay.mode(this)) {
                             CastOverlay.MODE_OFF -> CastOverlay.MODE_DOT
                             CastOverlay.MODE_DOT -> CastOverlay.MODE_FULL
@@ -411,20 +424,16 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                             CastOverlay.requestPermission(this)
                         } else {
                             CastOverlay.setMode(this, next)
-                            Toast.makeText(
-                                this,
-                                "悬浮提示：" + CastOverlay.modeLabel(this),
-                                Toast.LENGTH_LONG,
-                            ).show()
+                            Toast.makeText(this, "悬浮提示：" + CastOverlay.modeLabel(this), Toast.LENGTH_LONG).show()
                         }
                     }
 
-                    1 -> openBatterySettings()
-                    2 -> startActivity(
+                    2 -> openBatterySettings()
+                    3 -> startActivity(
                         Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, Uri.parse("package:$packageName")),
                     )
 
-                    3 -> CastOverlay.requestPermission(this)
+                    4 -> CastOverlay.requestPermission(this)
                 }
             }
             .setPositiveButton("关闭", null)
