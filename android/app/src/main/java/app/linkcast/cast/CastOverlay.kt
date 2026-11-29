@@ -16,12 +16,21 @@ import android.widget.TextView
 /**
  * 本机悬浮提示：只显示在发送端屏幕/其他应用上方，不进入 WebRTC 视频流。
  *
- * MediaProjection 会采集整个屏幕，因此这里使用 FLAG_SECURE 让该悬浮窗
- * 从系统截屏/录屏中排除（观看端看不到提示，最多看到一小块被遮挡区域）。
+ * MediaProjection 会采集整个屏幕，唯一能把悬浮窗从采集里剔除的办法是 `FLAG_SECURE`，
+ * 代价是被剔除的区域在观看端是一块**黑块**。所以提供三档：
+ *  - dot  （默认）：14dp 小圆点，观看端只有一个小黑点，几乎看不见；
+ *  - full        ：完整「● 正在共享屏幕」胶囊，观看端会有一块黑色遮挡；
+ *  - off         ：完全关闭，只靠通知栏确认在投屏。
  */
 object CastOverlay {
     private const val PREFS = "linkcast"
+    private const val KEY_MODE = "overlayMode"
+    /** 旧版本只存了开关，用于迁移 */
     private const val KEY_ENABLED = "overlayEnabled"
+
+    const val MODE_OFF = "off"
+    const val MODE_DOT = "dot"
+    const val MODE_FULL = "full"
 
     private var view: View? = null
     private var windowManager: WindowManager? = null
@@ -32,16 +41,32 @@ object CastOverlay {
 
     fun canDraw(ctx: Context): Boolean = Settings.canDrawOverlays(ctx)
 
-    fun isEnabled(ctx: Context): Boolean =
-        ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE).getBoolean(KEY_ENABLED, true)
+    fun mode(ctx: Context): String {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        p.getString(KEY_MODE, null)?.let { return it }
+        return if (p.getBoolean(KEY_ENABLED, true)) MODE_DOT else MODE_OFF
+    }
 
-    /** 用户手动开关（首页「后台运行与悬浮提示设置」），立即生效 */
-    fun setEnabled(ctx: Context, enabled: Boolean) {
+    fun isEnabled(ctx: Context): Boolean = mode(ctx) != MODE_OFF
+
+    fun setMode(ctx: Context, mode: String) {
         ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
             .edit()
-            .putBoolean(KEY_ENABLED, enabled)
+            .putString(KEY_MODE, mode)
             .apply()
-        if (enabled) show(ctx) else hide()
+        hide()
+        if (mode != MODE_OFF) show(ctx)
+    }
+
+    /** 兼容旧调用：true = 小圆点，false = 关闭 */
+    fun setEnabled(ctx: Context, enabled: Boolean) {
+        setMode(ctx, if (enabled) MODE_DOT else MODE_OFF)
+    }
+
+    fun modeLabel(ctx: Context): String = when (mode(ctx)) {
+        MODE_OFF -> "已关闭"
+        MODE_FULL -> "完整文字条（观看端有黑色遮挡）"
+        else -> "小圆点（几乎不遮挡）"
     }
 
     fun isShowing(): Boolean = view != null
@@ -61,50 +86,73 @@ object CastOverlay {
 
     @Synchronized
     fun show(ctx: Context) {
-        if (!isEnabled(ctx)) return
+        val currentMode = mode(ctx)
+        if (currentMode == MODE_OFF) return
         if (view != null || !canDraw(ctx)) return
+
         val app = ctx.applicationContext
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
         val density = app.resources.displayMetrics.density
         fun dp(v: Int) = (v * density + 0.5f).toInt()
 
-        val dot = View(app).apply {
-            layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) }
-            background = GradientDrawable().apply {
-                shape = GradientDrawable.OVAL
-                setColor(Color.parseColor("#00B42A"))
-            }
-        }
-        val label = TextView(app).apply {
-            text = "正在共享屏幕"
-            setTextColor(Color.WHITE)
-            textSize = 12f
-        }
-        val root = object : LinearLayout(app) {
-            override fun onDetachedFromWindow() {
-                super.onDetachedFromWindow()
-                // 悬浮窗被系统/目标应用移除时清掉引用，投屏期间的 1s tick 会自动补回来
-                if (view === this) {
-                    view = null
-                    windowManager = null
-                    CastEngine.logPublic("悬浮共享提示被移除，正在恢复…")
+        val root: View = if (currentMode == MODE_DOT) {
+            // 14dp 绿点 + 半透明描边，本机一眼可见，观看端只有一个小黑点
+            object : View(app) {
+                override fun onDetachedFromWindow() {
+                    super.onDetachedFromWindow()
+                    if (view === this) {
+                        view = null
+                        windowManager = null
+                        CastEngine.logPublic("悬浮共享提示被移除，正在恢复…")
+                    }
+                }
+            }.apply {
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#00B42A"))
+                    setStroke(dp(2), Color.parseColor("#E6FFFFFF"))
                 }
             }
-        }.apply {
-            orientation = LinearLayout.HORIZONTAL
-            gravity = Gravity.CENTER_VERTICAL
-            setPadding(dp(11), dp(7), dp(12), dp(7))
-            background = GradientDrawable().apply {
-                cornerRadius = dp(18).toFloat()
-                setColor(Color.parseColor("#CC1D2129"))
-                setStroke(dp(1), Color.parseColor("#6600B42A"))
+        } else {
+            val dot = View(app).apply {
+                layoutParams = LinearLayout.LayoutParams(dp(8), dp(8)).apply { marginEnd = dp(7) }
+                background = GradientDrawable().apply {
+                    shape = GradientDrawable.OVAL
+                    setColor(Color.parseColor("#00B42A"))
+                }
             }
-            addView(dot)
-            addView(label)
+            val label = TextView(app).apply {
+                text = "正在共享屏幕"
+                setTextColor(Color.WHITE)
+                textSize = 12f
+            }
+            object : LinearLayout(app) {
+                override fun onDetachedFromWindow() {
+                    super.onDetachedFromWindow()
+                    if (view === this) {
+                        view = null
+                        windowManager = null
+                        CastEngine.logPublic("悬浮共享提示被移除，正在恢复…")
+                    }
+                }
+            }.apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setPadding(dp(11), dp(7), dp(12), dp(7))
+                background = GradientDrawable().apply {
+                    cornerRadius = dp(18).toFloat()
+                    setColor(Color.parseColor("#CC1D2129"))
+                    setStroke(dp(1), Color.parseColor("#6600B42A"))
+                }
+                addView(dot)
+                addView(label)
+            }
         }
+
+        val isDot = currentMode == MODE_DOT
         val params = WindowManager.LayoutParams(
-            WindowManager.LayoutParams.WRAP_CONTENT,
-            WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isDot) dp(14) else WindowManager.LayoutParams.WRAP_CONTENT,
+            if (isDot) dp(14) else WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
             WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
                 WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
@@ -113,8 +161,8 @@ object CastOverlay {
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = dp(12)
-            y = dp(84)
+            x = dp(6)
+            y = if (isDot) dp(40) else dp(84)
         }
         try {
             wm.addView(root, params)
@@ -122,7 +170,10 @@ object CastOverlay {
             windowManager = wm
             if (!announced) {
                 announced = true
-                CastEngine.logPublic("悬浮共享提示已显示（观看端不可见）")
+                CastEngine.logPublic(
+                    if (isDot) "本机悬浮提示已显示（小圆点，观看端最多一个小黑点）"
+                    else "本机悬浮提示已显示（完整文字条，观看端会有一块黑色遮挡）",
+                )
             }
         } catch (t: Throwable) {
             CastEngine.logPublic("悬浮提示显示失败: ${t.message}（请检查悬浮窗权限）")

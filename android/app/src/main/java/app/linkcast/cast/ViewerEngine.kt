@@ -36,7 +36,7 @@ object ViewerEngine {
         fun onSignaling(status: String)
         fun onState(state: String, detail: String)
         fun onVideoTrack(track: VideoTrack?)
-        fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int)
+        fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int, codec: String)
         fun onDanmaku(fromName: String, text: String)
         fun onDanmakuEnabled(enabled: Boolean)
         fun onNeedPassword()
@@ -61,8 +61,11 @@ object ViewerEngine {
     /** 连接建立后仍收不到视频帧时的自愈：请求发送端重建会话以触发关键帧 */
     private var connectedSince = 0L
     private var lastDecodedFrames = -1L
+    private var lastReceivedFrames = -1L
     private var noFrameRecoveries = 0
     private var lastRecoveryAt = 0L
+    /** 收到 RTP 但一帧都解不出来时，改用 VP8 重新协商（H.264 硬解不兼容的机型） */
+    private var forceVp8 = false
 
     private var running = false
     private var host = ""
@@ -152,8 +155,10 @@ object ViewerEngine {
         lastTs = 0L
         connectedSince = 0L
         lastDecodedFrames = -1L
+        lastReceivedFrames = -1L
         noFrameRecoveries = 0
         lastRecoveryAt = 0L
+        forceVp8 = false
         running = true
 
         iceServers.clear()
@@ -198,8 +203,10 @@ object ViewerEngine {
         lastTs = 0L
         connectedSince = 0L
         lastDecodedFrames = -1L
+        lastReceivedFrames = -1L
         noFrameRecoveries = 0
         lastRecoveryAt = 0L
+        forceVp8 = false
         main.post { listener?.onVideoTrack(null) }
         state("closed", "已退出观看")
         log("观看已停止")
@@ -233,6 +240,7 @@ object ViewerEngine {
         log("手动刷新画面：请求发送端重建会话（重新出关键帧）")
         connectedSince = System.currentTimeMillis()
         lastDecodedFrames = -1L
+        lastReceivedFrames = -1L
         lastRecoveryAt = 0L
         noFrameRecoveries = 0
         signaling?.send("rtc.restart", JSONObject().put("to", peer).put("reason", "manual_refresh"))
@@ -470,6 +478,7 @@ object ViewerEngine {
         newPc.setRemoteDescription(
             object : SdpObserver {
                 override fun onSetSuccess() {
+                    applyCodecPreferences(newPc)
                     flushPendingIce(newPc)
                     newPc.createAnswer(
                         object : SdpObserver {
@@ -511,6 +520,26 @@ object ViewerEngine {
         lastTs = 0L
         relayTried = false
         state("joining", "正在协商画面…")
+    }
+
+    /**
+     * 解码兜底：部分机型的 H.264 硬件解码器不接受发送端协商出来的 profile，
+     * 表现为"ICE 已连接、RTP 也在收，但一帧都解不出来"（黑屏）。
+     * 这时把应答里的视频编解码限制成 VP8（软件解码，全平台可用），让发送端改用 VP8。
+     */
+    private fun applyCodecPreferences(pc: PeerConnection) {
+        if (!forceVp8) return
+        val caps = runCatching {
+            factory?.getRtpReceiverCapabilities(MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+        }.getOrNull() ?: return
+        val vp8 = (caps.codecs ?: emptyList()).filter { (it.name ?: "").equals("VP8", ignoreCase = true) }
+        if (vp8.isEmpty()) return
+        for (transceiver in pc.getTransceivers()) {
+            if (transceiver.isStopped) continue
+            if (transceiver.mediaType != MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) continue
+            runCatching { transceiver.setCodecPreferences(vp8) }
+        }
+        log("已把接收编解码限制为 VP8")
     }
 
     private fun flushPendingIce(target: PeerConnection) {
@@ -649,6 +678,14 @@ object ViewerEngine {
             var w = 0
             var h = 0
             var decoded = -1L
+            var received = -1L
+            var codecName = ""
+            val codecMime = mutableMapOf<String, String>()
+            for (s in report.statsMap.values) {
+                if (s.type == "codec") {
+                    codecMime[s.id] = (s.members["mimeType"] as? String) ?: ""
+                }
+            }
             for (s in report.statsMap.values) {
                 val m = s.members
                 when (s.type) {
@@ -659,8 +696,10 @@ object ViewerEngine {
                             fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
                             w = (m["frameWidth"] as? Number)?.toInt() ?: 0
                             h = (m["frameHeight"] as? Number)?.toInt() ?: 0
-                            decoded = (m["framesDecoded"] as? Number)?.toLong()
-                                ?: (m["framesReceived"] as? Number)?.toLong() ?: -1L
+                            decoded = (m["framesDecoded"] as? Number)?.toLong() ?: -1L
+                            received = (m["framesReceived"] as? Number)?.toLong() ?: -1L
+                            val cid = m["codecId"] as? String
+                            codecName = (codecMime[cid] ?: "").substringAfter("/")
                         }
                     }
 
@@ -680,25 +719,33 @@ object ViewerEngine {
             lastBytes = bytes
             lastTs = now
             if (decoded >= 0) lastDecodedFrames = decoded
-            main.post { listener?.onStats(kbps, fps, rtt, w, h) }
+            if (received >= 0) lastReceivedFrames = received
+            main.post { listener?.onStats(kbps, fps, rtt, w, h, codecName) }
             maybeRecoverFromNoFrames(now)
         }
     }
 
     /**
-     * 已连接但没有可解码帧时，主动请求发送端重建会话：
-     * 新建 PeerConnection 会让编码器重新输出关键帧，避免"一直黑屏直到发送端自己刷新"。
+     * 已连接但拿不到可解码帧时自愈：
+     * - 收到了 RTP 却解不出来 → 判定为解码器不兼容，切 VP8 重新协商；
+     * - 连 RTP 都没收到 → 请求发送端重建会话（重新出关键帧）。
      */
     private fun maybeRecoverFromNoFrames(now: Long) {
         if (!running || connectedSince == 0L) return
         if (lastDecodedFrames > 0) return
         if (now - connectedSince < 6000) return
-        if (noFrameRecoveries >= 2) return
-        if (now - lastRecoveryAt < 12_000) return
+        if (noFrameRecoveries >= 3) return
+        if (now - lastRecoveryAt < 10_000) return
         val peer = remoteId ?: return
         noFrameRecoveries++
         lastRecoveryAt = now
-        log("已连接 ${(now - connectedSince) / 1000}s 仍无视频帧，请求发送端重建会话（触发关键帧）")
+        val decodeStuck = lastReceivedFrames > 0 && lastDecodedFrames <= 0
+        if (decodeStuck && !forceVp8) {
+            forceVp8 = true
+            log("已收到 ${lastReceivedFrames} 帧但解码为 0，切换到 VP8 重新协商（H.264 硬解不兼容）")
+        } else {
+            log("已连接 ${(now - connectedSince) / 1000}s 仍无视频帧，请求发送端重建会话（触发关键帧）")
+        }
         signaling?.send("rtc.restart", JSONObject().put("to", peer).put("reason", "no_frames"))
     }
 

@@ -347,11 +347,12 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         appendLog("已挂载远端视频轨")
     }
 
-    override fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int) {
+    override fun onStats(kbps: Int, fps: Int, rttMs: Int, width: Int, height: Int, codec: String) {
         val parts = mutableListOf<String>()
+        if (codec.isNotEmpty()) parts += codec
         if (width > 0 && height > 0) parts += "${width}×${height}"
         if (kbps > 0) parts += String.format(Locale.US, "%.1f Mbps", kbps / 1000.0)
-        if (fps > 0) parts += "$fps fps"
+        parts += "$fps fps"
         if (rttMs > 0) parts += "RTT ${rttMs}ms"
         tvStats.text = parts.joinToString(" · ")
     }

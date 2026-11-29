@@ -381,24 +381,20 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private fun showBackgroundSettings() {
         val pm = getSystemService(Context.POWER_SERVICE) as PowerManager
         val overlayPermission = CastOverlay.canDraw(this)
-        val overlayOn = CastOverlay.isEnabled(this)
         val battery = pm.isIgnoringBatteryOptimizations(packageName)
-        val overlayState = when {
-            !overlayPermission -> "未授权"
-            overlayOn -> "已开启"
-            else -> "已关闭"
-        }
+        val modeLabel = CastOverlay.modeLabel(this)
         AlertDialog.Builder(this)
             .setTitle("后台运行与悬浮提示")
             .setMessage(
-                "悬浮共享提示：$overlayState\n" +
+                "悬浮共享提示：$modeLabel\n" +
                     "电池优化白名单：${if (battery) "已允许" else "未允许"}\n\n" +
-                    "悬浮提示仅本机可见（不进入观看端画面）。极少数机型开着悬浮提示会让整屏采集变黑，" +
-                    "此时关闭悬浮提示即可恢复画面；后台白名单可降低视频全屏/切后台时被系统回收的概率。",
+                    "悬浮提示靠 FLAG_SECURE 从录制中剔除，剔除的区域在观看端是黑色。" +
+                    "「小圆点」只有一个小黑点，几乎看不见；「完整文字条」会挡住一块画面。\n\n" +
+                    "后台白名单可降低视频全屏/切后台时被系统回收的概率。",
             )
             .setItems(
                 arrayOf(
-                    if (overlayOn) "关闭悬浮共享提示（画面全黑时用）" else "开启悬浮共享提示（观看端不可见）",
+                    "切换悬浮提示样式（小圆点 / 文字条 / 关闭）",
                     "允许忽略电池优化",
                     "打开应用系统设置",
                     if (overlayPermission) "重新授予悬浮窗权限" else "授予悬浮窗权限",
@@ -406,14 +402,20 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             ) { _, which ->
                 when (which) {
                     0 -> {
-                        if (overlayOn) {
-                            CastOverlay.setEnabled(this, false)
-                            Toast.makeText(this, "悬浮提示已关闭", Toast.LENGTH_SHORT).show()
-                        } else if (!overlayPermission) {
+                        if (!overlayPermission) {
                             CastOverlay.requestPermission(this)
                         } else {
-                            CastOverlay.setEnabled(this, true)
-                            Toast.makeText(this, "悬浮提示已开启", Toast.LENGTH_SHORT).show()
+                            val next = when (CastOverlay.mode(this)) {
+                                CastOverlay.MODE_DOT -> CastOverlay.MODE_FULL
+                                CastOverlay.MODE_FULL -> CastOverlay.MODE_OFF
+                                else -> CastOverlay.MODE_DOT
+                            }
+                            CastOverlay.setMode(this, next)
+                            Toast.makeText(
+                                this,
+                                "悬浮提示：" + CastOverlay.modeLabel(this),
+                                Toast.LENGTH_SHORT,
+                            ).show()
                         }
                     }
 
