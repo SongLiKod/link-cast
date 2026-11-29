@@ -35,7 +35,11 @@ export function PeerList({ peers, selfId, pending = [], onKick, onApprove, onRej
         </div>
       )}
       <ul className="peer-list">
-        {peers.length === 0 && <li className="caption">暂无其他设备加入</li>}
+        {peers.length === 0 && (
+          <li className="empty-state">
+            还没有设备加入 —— 把 6 位房间码或二维码给观看端即可
+          </li>
+        )}
         {peers.map((p) => (
           <li className="peer-item" key={p.deviceId}>
             <span className={`dot ${p.conn === "none" ? "primary" : "success"}`} />

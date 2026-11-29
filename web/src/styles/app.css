@@ -1314,3 +1314,93 @@ hr.sep {
     width: 100%;
   }
 }
+
+/* ---- 确认弹窗 ---- */
+.modal-scrim {
+  position: fixed;
+  inset: 0;
+  z-index: 100;
+  display: grid;
+  place-items: center;
+  padding: 20px;
+  background: rgba(16, 24, 40, 0.46);
+  backdrop-filter: blur(4px);
+  animation: scrim-in 0.15s ease;
+}
+.modal {
+  width: min(420px, 100%);
+  background: var(--bg-card);
+  border: 1px solid var(--border-line);
+  border-radius: 18px;
+  box-shadow: var(--shadow-lift);
+  padding: 22px;
+  animation: modal-in 0.18s ease;
+}
+.modal-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin-bottom: 8px;
+}
+.modal-body {
+  color: var(--text-secondary);
+  font-size: 13px;
+  line-height: 1.65;
+}
+.modal-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: 8px;
+  margin-top: 20px;
+}
+.modal-actions .btn {
+  min-width: 88px;
+}
+@keyframes scrim-in {
+  from {
+    opacity: 0;
+  }
+}
+@keyframes modal-in {
+  from {
+    opacity: 0;
+    transform: translateY(8px) scale(0.98);
+  }
+}
+
+/* ---- 空画布占位 ---- */
+.cast-canvas[data-empty="on"] {
+  min-height: min(46vh, 380px);
+}
+.cast-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+}
+
+/* ---- 参数网格 ---- */
+.param-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 12px;
+}
+@media (max-width: 520px) {
+  .param-grid {
+    grid-template-columns: 1fr;
+  }
+}
+
+/* ---- 键盘可达性 ---- */
+.nav-pill:focus-visible,
+.icon-btn:focus-visible,
+.stage-btn:focus-visible,
+.addr-row .btn:focus-visible,
+.modal-actions .btn:focus-visible,
+.empty-state:focus-visible {
+  outline: 2px solid var(--color-primary);
+  outline-offset: 2px;
+}
+.card a,
+.caption a {
+  color: var(--color-primary);
+}

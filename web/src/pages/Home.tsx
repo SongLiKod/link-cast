@@ -8,6 +8,7 @@ export function HomePage() {
   const [code, setCode] = useState("");
   const [net, setNet] = useState<NetInfo | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
+  const [showLinkLocal, setShowLinkLocal] = useState(false);
   const active = useActiveRoom();
 
   useEffect(() => {
@@ -92,7 +93,11 @@ export function HomePage() {
               onKeyDown={(e) => e.key === "Enter" && join()}
               aria-label="房间码"
             />
-            <button className="btn btn-lg" disabled={!/^\d{6}$/.test(code)} onClick={join}>
+            <button
+              className={`btn btn-lg ${/^\d{6}$/.test(code) ? "btn-primary" : ""}`}
+              disabled={!/^\d{6}$/.test(code)}
+              onClick={join}
+            >
               加入投屏
             </button>
           </div>
@@ -120,21 +125,28 @@ export function HomePage() {
           {net && net.addresses.length === 0 && <div className="caption">未检测到可用的局域网地址</div>}
           {net && net.addresses.length > 0 && (
             <div className="stack" style={{ gap: 8 }}>
-              {net.addresses.map((a) => (
-                <div key={`${a.iface}-${a.address}`} className="addr-row">
-                  <span className={`tag ${a.family === "IPv6" ? "primary" : "success"}`}>{a.family}</span>
-                  <div style={{ flex: 1, minWidth: 0 }}>
-                    <div className="addr-host">{a.host}</div>
-                    <div className="addr-meta">
-                      {a.iface}
-                      {a.linkLocal ? " · 链路本地，可能不可用" : ""}
+              {net.addresses
+                .filter((a) => showLinkLocal || !a.linkLocal)
+                .map((a) => (
+                  <div key={`${a.iface}-${a.address}`} className="addr-row">
+                    <span className={`tag ${a.family === "IPv6" ? "primary" : "success"}`}>{a.family}</span>
+                    <div style={{ flex: 1, minWidth: 0 }}>
+                      <div className="addr-host">{a.host}</div>
+                      <div className="addr-meta">
+                        {a.iface}
+                        {a.linkLocal ? " · 链路本地，可能不可用" : ""}
+                      </div>
                     </div>
+                    <button className="btn btn-sm" onClick={() => copy(a.webUrl)}>
+                      {copied === a.webUrl ? "✓ 已复制" : "复制网址"}
+                    </button>
                   </div>
-                  <button className="btn btn-sm" onClick={() => copy(a.webUrl)}>
-                    {copied === a.webUrl ? "✓ 已复制" : "复制网址"}
-                  </button>
-                </div>
-              ))}
+                ))}
+              {net.addresses.some((a) => a.linkLocal) && (
+                <button className="btn btn-sm btn-ghost" onClick={() => setShowLinkLocal((v) => !v)}>
+                  {showLinkLocal ? "隐藏链路本地地址" : `显示 ${net.addresses.filter((a) => a.linkLocal).length} 个链路本地地址`}
+                </button>
+              )}
               {net.hostname && (
                 <div className="addr-row">
                   <span className="tag">域名</span>

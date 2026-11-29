@@ -11,6 +11,7 @@ import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, screenshot, formatBytes, formatDuration } from "../lib/recorder";
 import { StatsSampler, type StatsSample } from "../lib/stats";
 import { getDeviceId, getDeviceName, getViewerDeviceId } from "../lib/device";
+import { confirmDialog } from "../lib/confirm";
 import { toast } from "../lib/toast";
 import { CastCanvas, type CastFit } from "../components/CastCanvas";
 import { StatsBar } from "../components/StatsBar";
@@ -589,6 +590,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
+  /** 离开房间前确认（全屏时误触右上角会直接退出观看） */
+  async function requestHangup(): Promise<void> {
+    const ok = await confirmDialog({
+      title: "退出观看？",
+      message: "将断开与发送端的连接，可凭房间码再次加入。",
+      okText: "退出观看",
+      danger: true,
+    });
+    if (ok) hangup();
+  }
+
   function hangup(): void {
     if (document.fullscreenElement === stageRef.current) void document.exitFullscreen().catch(() => undefined);
     if (recRef.current.recording) void recRef.current.stop();
@@ -692,7 +704,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             {isFs ? "✕ 退出全屏" : "⛶ 全屏"}
           </button>
           <span className="spacer" />
-          <button className="btn btn-sm btn-danger" onClick={hangup}>
+          <button className="btn btn-sm btn-danger" onClick={() => void requestHangup()}>
             挂断
           </button>
         </div>

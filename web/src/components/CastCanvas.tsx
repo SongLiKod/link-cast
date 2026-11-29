@@ -27,10 +27,16 @@ export const CastCanvas = forwardRef<HTMLVideoElement, Props>(function CastCanva
       }}
       style={capture ? { outline: "2px dashed var(--color-primary)", outlineOffset: -2 } : undefined}
       data-capture={capture ? "on" : "off"}
+      data-empty={hasVideo ? "off" : "on"}
       tabIndex={capture ? 0 : undefined}
     >
       <video ref={videoRef} autoPlay playsInline />
-      {!hasVideo && <div className="cast-empty">{placeholder}</div>}
+      {!hasVideo && (
+        <div className="cast-empty">
+          <span className="spinner" />
+          <span>{placeholder}</span>
+        </div>
+      )}
       {hasVideo && overlay ? <div className="cast-overlay">{overlay}</div> : null}
     </div>
   );

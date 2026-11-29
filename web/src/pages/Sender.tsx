@@ -23,6 +23,8 @@ import { StreamRecorder, downloadBlob, formatBytes, formatDuration } from "../li
 import { sampleOutbound, StatsSampler } from "../lib/stats";
 import { getDeviceId, getDeviceName, joinUrlFor, joinUrlForCode, navigate } from "../lib/device";
 import { setActiveRoom } from "../lib/activeRoom";
+import { confirmDialog } from "../lib/confirm";
+import { usePersistedState } from "../lib/persist";
 import { toast } from "../lib/toast";
 import { RoomInfo } from "../components/RoomInfo";
 import { PeerList } from "../components/PeerList";
@@ -82,14 +84,21 @@ export function SenderPage() {
   const [audioOn, setAudioOn] = useState(false);
   const [mode, setMode] = useState<RoomMode>("open");
   const [password, setPassword] = useState("");
-  const [qualityId, setQualityId] = useState("hd");
-  /** 以下为「参数与传输」里的细粒度覆盖项，auto 表示跟随画质档位 */
-  const [fpsOverride, setFpsOverride] = useState("auto");
-  const [bitrateOverride, setBitrateOverride] = useState("auto");
-  const [codecPref, setCodecPref] = useState<VideoCodecPreference>("auto");
-  const [contentHintPref, setContentHintPref] = useState<"auto" | "detail" | "text" | "motion">("auto");
-  const [degradation, setDegradation] = useState<DegradationMode>("auto");
-  const [icePolicy, setIcePolicy] = useState<"all" | "relay">("all");
+  const [qualityId, setQualityIdRaw] = usePersistedState("linkcast.quality", "hd");
+  /** 以下为「参数与传输」里的细粒度覆盖项，auto 表示跟随画质档位（选择会被记住） */
+  const [fpsOverride, setFpsOverride] = usePersistedState("linkcast.fps", "auto");
+  const [bitrateOverride, setBitrateOverride] = usePersistedState("linkcast.bitrate", "auto");
+  const [codecPrefRaw, setCodecPrefRaw] = usePersistedState("linkcast.codec", "auto");
+  const [contentHintPref, setContentHintPref] = usePersistedState("linkcast.contentHint", "auto");
+  const [degradationRaw, setDegradationRaw] = usePersistedState("linkcast.degradation", "auto");
+  const [icePolicyRaw, setIcePolicyRaw] = usePersistedState("linkcast.transport", "all");
+  const setQualityId = (v: string) => setQualityIdRaw(v);
+  const codecPref = codecPrefRaw as VideoCodecPreference;
+  const setCodecPref = (v: VideoCodecPreference) => setCodecPrefRaw(v);
+  const degradation = degradationRaw as DegradationMode;
+  const setDegradation = (v: DegradationMode) => setDegradationRaw(v);
+  const icePolicy = icePolicyRaw as "all" | "relay";
+  const setIcePolicy = (v: "all" | "relay") => setIcePolicyRaw(v);
   const [entitlement, setEntitlement] = useState<Entitlement>(FREE_ENTITLEMENT);
   const [connStates, setConnStates] = useState<Record<string, { state: string; conn: "p2p" | "turn" | "none" }>>({});
   const [outStats, setOutStats] = useState({ bitrateKbps: 0, fps: 0, codec: "" });
@@ -526,6 +535,27 @@ export function SenderPage() {
     navigate("/");
   }
 
+  /** 结束投屏前确认，避免误触直接断开所有观看端 */
+  async function requestHangup(): Promise<void> {
+    const ok = await confirmDialog({
+      title: "结束投屏？",
+      message: "所有观看端会立即断开，房间也会被回收。",
+      okText: "结束投屏",
+      danger: true,
+    });
+    if (ok) hangup();
+  }
+
+  async function requestKick(deviceId: string, name: string): Promise<void> {
+    const ok = await confirmDialog({
+      title: `移出「${name}」？`,
+      message: "该设备会立即断开，可再次加入。",
+      okText: "移出",
+      danger: true,
+    });
+    if (ok) signalRef.current?.send("room.kick", { deviceId });
+  }
+
   async function changeQuality(id: string): Promise<void> {
     const next = QUALITY_PRESETS.find((p) => p.id === id);
     if (!next) return;
@@ -786,7 +816,7 @@ export function SenderPage() {
             {rec.recording ? "■ 停止录制" : "● 开始录制"}
           </button>
           <span className="spacer" />
-          <button className="btn btn-sm btn-danger" onClick={hangup}>
+          <button className="btn btn-sm btn-danger" onClick={() => void requestHangup()}>
             结束投屏
           </button>
         </div>
@@ -855,6 +885,7 @@ export function SenderPage() {
         <div className="card">
           <div className="card-title">参数与传输</div>
           <div className="stack">
+            <div className="param-grid">
             <label className="field">
               画质档位（全部档位已解锁）
               <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
@@ -925,6 +956,7 @@ export function SenderPage() {
                 <option value="relay">仅中继（需服务端 TURN）</option>
               </select>
             </label>
+            </div>
             <div className="caption">
               当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}
               {codecPref === "auto" ? "自动" : codecPref.toUpperCase()} · 权益 {entitlement.plan}
@@ -974,7 +1006,10 @@ export function SenderPage() {
             pending={pendingPeers}
             onApprove={approveJoin}
             onReject={rejectJoin}
-            onKick={(id) => signalRef.current?.send("room.kick", { deviceId: id })}
+            onKick={(id) => {
+              const p = viewers.find((v) => v.deviceId === id);
+              void requestKick(id, p?.deviceName ?? "该设备");
+            }}
             extra={(p) =>
               ctrlPending.includes(p.deviceId) ? (
                 <span className="actions">
