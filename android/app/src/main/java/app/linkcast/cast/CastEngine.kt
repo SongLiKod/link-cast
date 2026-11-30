@@ -343,7 +343,10 @@ object CastEngine {
         desiredRoomCode = roomCodeInput.trim()
         autoScale = 1f
         limitStreak = 0
+        healthyTicks = 0
         lastLimitReason = ""
+        lastNetInfo = ""
+        lastRemoteLost = 0L
         roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
         roomPassword = password
         danmakuEnabled = true
@@ -487,7 +490,10 @@ object CastEngine {
         running = false
         autoScale = 1f
         limitStreak = 0
+        healthyTicks = 0
         lastLimitReason = ""
+        lastNetInfo = ""
+        lastRemoteLost = 0L
         stopRecording()
         main.removeCallbacks(tickRunnable)
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
@@ -645,6 +651,8 @@ object CastEngine {
         if (resizeProjectionDisplay(w, h, dpi)) {
             captureW = w
             captureH = h
+            // 源输出尺寸/帧率同步更新，避免 resize 后仍按旧尺寸做无效缩放
+            runCatching { videoSource?.adaptOutputFormat(w, h, quality(ctx).fps) }
             log("屏幕方向变化，采集分辨率原地调整为 ${w}x${h}")
         } else {
             log("屏幕方向变化，但无法原地调整采集分辨率，保持 ${captureW}x${captureH}（不影响投屏）")
@@ -1011,7 +1019,7 @@ object CastEngine {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             // 屏幕共享：给一个最低码率，避免自适应把画面压到糊/卡
-            screencastMinBitrate = 800_000
+            screencastMinBitrate = 600_000
             if (p.getString("castTransport", "auto") == "relay") {
                 iceTransportsType = PeerConnection.IceTransportsType.RELAY
             }
@@ -1036,6 +1044,8 @@ object CastEngine {
         }
 
         pc.addTrack(track, listOf(STREAM_ID))?.let { senders[peerId] = it }
+        // 立刻应用帧率/码率上限（不必等 CONNECTED，避免开头几秒按屏幕刷新率编码导致卡顿）
+        main.post { applySenderParams(peerId) }
         // 系统声音：与画面同流，接收页 <video> 同时拿到 audio 轨
         audioTrack?.let { pc.addTrack(it, listOf(STREAM_ID)) }
         // 指定编码（仅影响 offer，不影响其他会话）
@@ -1094,13 +1104,13 @@ object CastEngine {
             for (enc in params.encodings) {
                 enc.maxFramerate = q.fps
                 enc.maxBitrateBps = q.maxKbps * 1000
-                // 码率下限：避免 BWE 一波动就把画面压糊（屏幕内容对低码率非常敏感）
-                enc.minBitrateBps = maxOf(800_000, q.maxKbps * 250)
+                // 码率下限取上限的 ~8%：既不会一抖动就糊，也不会把 BWE 顶死导致排队丢包
+                enc.minBitrateBps = maxOf(600_000, q.maxKbps * 80)
                 enc.networkPriority = 1
             }
             val ok = sender.setParameters(params)
             log(
-                if (ok) "[$peerId] 编码参数：${q.fps}fps / 上限 ${q.maxKbps}kbps / 下限 ${maxOf(800, q.maxKbps / 4)}kbps"
+                if (ok) "[$peerId] 编码参数：${q.fps}fps / 上限 ${q.maxKbps}kbps / 下限 ${maxOf(600, q.maxKbps * 80 / 1000)}kbps"
                 else "[$peerId] 编码参数被拒绝（继续使用默认值）",
             )
         } catch (t: Throwable) {
@@ -1245,6 +1255,10 @@ object CastEngine {
     /** 自适应降分辨率系数（1.0 = 不降；网络/编码吃紧时逐步降到 0.6） */
     private var autoScale = 1f
     private var limitStreak = 0
+    private var healthyTicks = 0
+    private var lastNetInfo = ""
+    private var lastNetLogAt = 0L
+    private var lastRemoteLost = 0L
 
     /** 编码输出尺寸/目标码率变化时写日志，便于判断"糊"是分辨率掉了还是码率不够 */
     private var lastEncInfo = ""
@@ -1273,8 +1287,16 @@ object CastEngine {
         }
         if (reason == "none") {
             limitStreak = 0
+            // 连续 30 秒健康 → 把之前降下去的分辨率逐步恢复
+            healthyTicks++
+            if (healthyTicks >= 30 && autoScale < 1f) {
+                autoScale = (autoScale / 0.75f).coerceAtMost(1f)
+                healthyTicks = 0
+                log("网络/编码已恢复正常，自动把采集分辨率恢复到 ${(autoScale * 100).toInt()}%")
+            }
             return
         }
+        healthyTicks = 0
         limitStreak++
         // 连续 5 秒受限：自动降一档采集分辨率（最低 60%），优先保证流畅
         if (limitStreak >= 5 && autoScale > 0.6f) {
@@ -1282,6 +1304,21 @@ object CastEngine {
             limitStreak = 0
             log("持续${if (reason == "cpu") "编码压力" else "带宽不足"}，自动把采集分辨率降到 ${(autoScale * 100).toInt()}%（优先保证流畅）")
         }
+    }
+
+    /** 每 10 秒打印一次网络质量（丢包/NACK/PLI/抖动），用来区分"手机编码不行"还是"Wi-Fi 丢包" */
+    private fun maybeLogNetwork(nack: Long, pli: Long, remoteLost: Long, jitterSec: Double) {
+        val now = System.currentTimeMillis()
+        if (now - lastNetLogAt < 10_000) return
+        lastNetLogAt = now
+        val lostDelta = if (remoteLost >= lastRemoteLost) remoteLost - lastRemoteLost else remoteLost
+        lastRemoteLost = remoteLost
+        val jitterMs = (jitterSec * 1000).toInt()
+        val info = "nack=$nack pli=$pli lost=${lostDelta}/10s jitter=${jitterMs}ms"
+        if (info == lastNetInfo) return
+        lastNetInfo = info
+        val bad = lostDelta > 100 || jitterMs > 80
+        log("网络质量：$info" + if (bad) "（丢包/抖动偏高，建议用 5GHz Wi-Fi 或靠近路由器）" else "")
     }
 
     private fun sendOn(ch: DataChannel, text: String) {
@@ -1320,6 +1357,10 @@ object CastEngine {
             var encW = 0
             var encH = 0
             var targetBps = 0L
+            var nackCount = 0L
+            var pliCount = 0L
+            var remoteLost = 0L
+            var remoteJitter = 0.0
             for (s in stats.values) {
                 val m = s.members
                 when (s.type) {
@@ -1333,7 +1374,14 @@ object CastEngine {
                             encW = (m["frameWidth"] as? Number)?.toInt() ?: encW
                             encH = (m["frameHeight"] as? Number)?.toInt() ?: encH
                             targetBps = (m["targetBitrate"] as? Number)?.toLong() ?: targetBps
+                            nackCount = (m["nackCount"] as? Number)?.toLong() ?: nackCount
+                            pliCount = (m["pliCount"] as? Number)?.toLong() ?: pliCount
                         }
+                    }
+
+                    "remote-inbound-rtp" -> {
+                        remoteLost = (m["packetsLost"] as? Number)?.toLong() ?: remoteLost
+                        remoteJitter = (m["jitter"] as? Number)?.toDouble() ?: remoteJitter
                     }
 
                     "candidate-pair" -> {
@@ -1346,6 +1394,7 @@ object CastEngine {
             }
             reportLimitation(limitReason)
             maybeLogEncodeInfo(encW, encH, targetBps)
+            maybeLogNetwork(nackCount, pliCount, remoteLost, remoteJitter)
             val codecName = (codecMap[codecId] ?: "").substringAfter("/")
             val now = System.currentTimeMillis()
             val prev = lastBytes[peerId]

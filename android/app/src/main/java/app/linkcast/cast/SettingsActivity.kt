@@ -58,6 +58,47 @@ class SettingsActivity : AppCompatActivity() {
             },
         )
 
+        // ---- 使用场景（一键写好画质/帧率/码率/降级策略） ----
+        card(root, "使用场景（一键推荐）") {
+            radio(
+                "castScene",
+                listOf(
+                    "video" to "看视频/动画：1080p · 60fps · 16 Mbps（优先流畅）",
+                    "text" to "看文档/PPT：1080p · 30fps · 12 Mbps（优先清晰）",
+                    "save" to "省流量：720p · 30fps · 3 Mbps",
+                ),
+            ) { scene ->
+                val p = prefs.edit()
+                when (scene) {
+                    "video" -> {
+                        p.putString("castQuality", "hd")
+                        p.putString("castFps", "60")
+                        p.putString("castBitrate", "16000")
+                        p.putString("castDegradation", "framerate")
+                        p.putString("h264Profile", "quality")
+                    }
+                    "text" -> {
+                        p.putString("castQuality", "hd")
+                        p.putString("castFps", "30")
+                        p.putString("castBitrate", "12000")
+                        p.putString("castDegradation", "resolution")
+                        p.putString("h264Profile", "quality")
+                    }
+                    "save" -> {
+                        p.putString("castQuality", "smooth")
+                        p.putString("castFps", "30")
+                        p.putString("castBitrate", "auto")
+                        p.putString("castDegradation", "framerate")
+                        p.putString("h264Profile", "compat")
+                    }
+                }
+                p.apply()
+                // 刷新下面的具体选项，让用户看到场景写入了什么
+                recreate()
+            }
+            hint("场景会一次性写好画质/帧率/码率/降级策略，下面的细节选项可以再单独覆盖；改完需重新开始投屏生效。")
+        }
+
         // ---- 画质 ----
         card(root, "画质档位（采集分辨率 + 码率上限）") {
             radio(
