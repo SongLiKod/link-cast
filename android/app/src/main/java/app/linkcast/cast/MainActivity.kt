@@ -50,6 +50,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var btnCreate: Button
     private lateinit var btnStop: Button
     private lateinit var btnRefreshLink: Button
+    private lateinit var btnScreenshot: Button
+    private lateinit var btnRecord: Button
     private lateinit var tvSignal: TextView
     private lateinit var tvViewers: TextView
     private lateinit var tvBitrate: TextView
@@ -73,6 +75,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var ivCapturePreview: ImageView
     private lateinit var tvParams: TextView
     private lateinit var llAddresses: LinearLayout
+    private lateinit var llNearby: LinearLayout
+    private val nearbyDevices = linkedMapOf<String, Discovery.Device>()
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
     private val timeFmt = SimpleDateFormat("HH:mm:ss", Locale.getDefault())
@@ -132,6 +136,24 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnCreate = findViewById(R.id.btnCreate)
         btnStop = findViewById(R.id.btnStop)
         btnRefreshLink = findViewById(R.id.btnRefreshLink)
+        btnScreenshot = findViewById(R.id.btnScreenshot)
+        btnRecord = findViewById(R.id.btnRecord)
+        btnRecord.setOnClickListener {
+            val on = CastEngine.toggleRecording()
+            btnRecord.text = if (on) "■ 停止录制" else "● 录制"
+            Toast.makeText(
+                this,
+                if (on) "开始录制（保存到相册 Movies/LinkCast）" else "已停止录制",
+                Toast.LENGTH_SHORT,
+            ).show()
+        }
+        btnScreenshot.setOnClickListener {
+            if (CastEngine.requestScreenshot()) {
+                Toast.makeText(this, "正在保存截图…", Toast.LENGTH_SHORT).show()
+            } else {
+                Toast.makeText(this, "开始投屏后才能截图", Toast.LENGTH_SHORT).show()
+            }
+        }
         btnRefreshLink.setOnClickListener {
             CastEngine.refreshConnection()
             Toast.makeText(this, "正在刷新连接（采集不中断）…", Toast.LENGTH_SHORT).show()
@@ -162,6 +184,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         ivCapturePreview = findViewById(R.id.ivCapturePreview)
         tvParams = findViewById(R.id.tvParams)
         llAddresses = findViewById(R.id.llAddresses)
+        llNearby = findViewById(R.id.llNearby)
         findViewById<Button>(R.id.btnRefreshNet).setOnClickListener { refreshAddresses() }
 
         etHost.setText(prefs.getString("host", ""))
@@ -215,6 +238,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             btnCreate.isEnabled = false
             btnStop.isEnabled = true
             btnRefreshLink.isEnabled = true
+            btnScreenshot.isEnabled = true
+            btnRecord.isEnabled = true
             val code = CastEngine.roomCode()
             if (code.isNotEmpty()) {
                 val link = CastEngine.linkUrl()
@@ -233,6 +258,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onStart() {
         super.onStart()
         CastEngine.listener = this
+        startDiscovery()
         // 采集预览：直接显示编码进视频流的画面（黑屏时一眼看出是采集端还是传输端）
         CastEngine.setPreviewListener { bitmap, mean ->
             if (CastEngine.isRunning()) {
@@ -245,6 +271,85 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                     tvSharingBanner.setTextColor(ContextCompat.getColor(this, R.color.lc_success))
                 }
             }
+        }
+    }
+
+    /** 局域网自动发现：列出附近的电脑，点一下自动填入地址 */
+    private fun startDiscovery() {
+        nearbyDevices.clear()
+        renderNearby()
+        Discovery.start { device ->
+            runOnUiThread {
+                val prev = nearbyDevices[device.host]
+                if (prev == null || prev != device) {
+                    nearbyDevices[device.host] = device
+                    renderNearby()
+                }
+            }
+        }
+    }
+
+    private fun stopDiscovery() {
+        Discovery.stop()
+    }
+
+    private fun renderNearby() {
+        if (!::llNearby.isInitialized) return
+        llNearby.removeAllViews()
+        if (nearbyDevices.isEmpty()) {
+            llNearby.addView(
+                TextView(this).apply {
+                    text = "正在搜索…（电脑需运行投屏服务）"
+                    textSize = 11f
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lc_text2))
+                    setPadding(0, 2, 0, 2)
+                },
+            )
+            return
+        }
+        for ((host, d) in nearbyDevices) {
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = android.view.Gravity.CENTER_VERTICAL
+                setPadding(0, 3, 0, 3)
+            }
+            val label = "${d.name}  ·  $host:${d.signalPort}"
+            row.addView(
+                TextView(this).apply {
+                    text = label
+                    textSize = 12f
+                    setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lc_text))
+                    layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                },
+            )
+            row.addView(
+                Button(this).apply {
+                    text = "使用"
+                    textSize = 11f
+                    isAllCaps = false
+                    minWidth = 0
+                    minimumWidth = 0
+                    setPadding(20, 0, 20, 0)
+                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 34)
+                    setOnClickListener {
+                        etHost.setText(host)
+                        if (etReceiver.text.isNullOrBlank()) {
+                            etReceiver.setText("https://$host:${d.webPort}")
+                        }
+                        prefs.edit()
+                            .putString("host", host)
+                            .putString("receiver", etReceiver.text.toString().trim())
+                            .apply()
+                        Toast.makeText(
+                            this@MainActivity,
+                            "已填入 ${d.name}（$host）",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                        refreshAddresses()
+                    }
+                },
+            )
+            llNearby.addView(row)
         }
     }
 
@@ -352,6 +457,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onStop() {
         CastEngine.setPreviewListener(null)
         if (CastEngine.listener === this) CastEngine.listener = null
+        stopDiscovery()
         super.onStop()
     }
 
@@ -569,6 +675,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnCreate.isEnabled = false
         btnStop.isEnabled = true
         btnRefreshLink.isEnabled = true
+        btnScreenshot.isEnabled = true
+        btnRecord.isEnabled = true
         appendLog("投屏服务已启动")
     }
 
@@ -579,6 +687,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
         btnRefreshLink.isEnabled = false
+        btnScreenshot.isEnabled = false
+        btnRecord.isEnabled = false
         appendLog("已停止投屏")
     }
 
@@ -679,6 +789,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
         btnRefreshLink.isEnabled = false
+        btnScreenshot.isEnabled = false
+        btnRecord.isEnabled = false
         stopService(Intent(this, ScreenShareService::class.java))
         appendLog("房间已结束：$reason")
     }

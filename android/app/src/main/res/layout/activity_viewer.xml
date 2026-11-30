@@ -51,6 +51,18 @@
             android:textSize="11sp" />
 
         <Button
+            android:id="@+id/btnViewerShot"
+            android:layout_width="wrap_content"
+            android:layout_height="40dp"
+            android:layout_marginEnd="6dp"
+            android:minWidth="0dp"
+            android:paddingHorizontal="10dp"
+            android:backgroundTint="#33FFFFFF"
+            android:text="📷"
+            android:textColor="#FFFFFF"
+            android:textSize="14sp" />
+
+        <Button
             android:id="@+id/btnViewerWeb"
             android:layout_width="wrap_content"
             android:layout_height="40dp"

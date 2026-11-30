@@ -74,6 +74,22 @@
                     android:importantForAutofill="no"
                     android:textSize="15sp" />
 
+                <TextView
+                    android:id="@+id/tvNearbyTitle"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="6dp"
+                    android:text="附近的电脑（同 Wi-Fi 自动发现，点一下填入）"
+                    android:textColor="@color/lc_text2"
+                    android:textSize="11sp" />
+
+                <LinearLayout
+                    android:id="@+id/llNearby"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:orientation="vertical" />
+
                 <EditText
                     android:id="@+id/etReceiver"
                     android:layout_width="match_parent"
@@ -182,16 +198,47 @@
                         android:backgroundTint="@color/lc_danger" />
                 </LinearLayout>
 
-                <Button
-                    android:id="@+id/btnRefreshLink"
+                <LinearLayout
                     android:layout_width="match_parent"
-                    android:layout_height="40dp"
+                    android:layout_height="wrap_content"
                     android:layout_marginTop="8dp"
-                    android:text="刷新连接（画面/房间异常时点我）"
-                    android:textAllCaps="false"
-                    android:textSize="12sp"
-                    android:enabled="false"
-                    style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+                    android:orientation="horizontal">
+
+                    <Button
+                        android:id="@+id/btnScreenshot"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:text="📷 截图"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
+                        android:enabled="false"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+
+                    <Button
+                        android:id="@+id/btnRecord"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="6dp"
+                        android:text="● 录制"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
+                        android:enabled="false"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+
+                    <Button
+                        android:id="@+id/btnRefreshLink"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:layout_marginStart="6dp"
+                        android:text="刷新连接"
+                        android:textAllCaps="false"
+                        android:textSize="12sp"
+                        android:enabled="false"
+                        style="@style/Widget.MaterialComponents.Button.OutlinedButton" />
+                </LinearLayout>
 
                 <TextView
                     android:id="@+id/tvPermissionNote"

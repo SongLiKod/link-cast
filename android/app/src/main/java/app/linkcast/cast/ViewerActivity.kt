@@ -209,7 +209,10 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
 
         findViewById<Button>(R.id.btnViewerClose).setOnClickListener { finish() }
         findViewById<Button>(R.id.btnViewerExit).setOnClickListener { finish() }
-        // 网页内核观看：用 Chrome 的 WebRTC 实现加载 Web 接收页，绕开原生解码器
+        // 截图当前观看画面（SurfaceView 用 PixelCopy 抓取）
+        findViewById<Button>(R.id.btnViewerShot).setOnClickListener { captureViewerShot() }
+        // 截图当前观看画面（SurfaceView 用 PixelCopy 抓取）
+        findViewById<Button>(R.id.btnViewerShot).setOnClickListener { captureViewerShot() }
         findViewById<Button>(R.id.btnViewerWeb).setOnClickListener { openWebKernel() }
         btnMute.setOnClickListener {
             muted = !muted
@@ -452,6 +455,39 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             etDanmaku.setText("")
         }
         renderDanmakuState()
+    }
+
+    /** 保存当前观看画面（SurfaceView 内容用 PixelCopy 抓取） */
+    private fun captureViewerShot() {
+        val w = renderer.width
+        val h = renderer.height
+        if (w <= 0 || h <= 0) {
+            Toast.makeText(this, "还没有画面", Toast.LENGTH_SHORT).show()
+            return
+        }
+        runCatching {
+            val bmp = android.graphics.Bitmap.createBitmap(w, h, android.graphics.Bitmap.Config.ARGB_8888)
+            android.view.PixelCopy.request(
+                renderer,
+                bmp,
+                { result ->
+                    if (result == android.view.PixelCopy.SUCCESS) {
+                        val ok = Screenshots.saveBitmap(this, bmp, "LinkCast-view")
+                        Toast.makeText(
+                            this,
+                            if (ok) "截图已保存（相册 Pictures/LinkCast）" else "截图保存失败",
+                            Toast.LENGTH_SHORT,
+                        ).show()
+                    } else {
+                        Toast.makeText(this, "截图失败（画面受保护或不可读）", Toast.LENGTH_SHORT).show()
+                    }
+                    bmp.recycle()
+                },
+                ui,
+            )
+        }.onFailure {
+            Toast.makeText(this, "截图失败：${it.message}", Toast.LENGTH_SHORT).show()
+        }
     }
 
     private fun hideKeyboard() {

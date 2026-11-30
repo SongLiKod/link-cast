@@ -5,6 +5,7 @@
  */
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { promises as dnsPromise } from "node:dns";
+import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { networkInterfaces, hostname as osHostname } from "node:os";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
@@ -133,6 +134,94 @@ export function createAppServer(config: ServerConfig): AppServer {
   const connByDevice = new Map<string, ClientConn>();
   const entitlements = new Map<string, Entitlement>();
   let listeningPort = 0;
+
+  // ---------- 局域网自动发现（UDP 广播，手机 App 免输 IP） ----------
+  const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT ?? 8789);
+  const WEB_PORT = process.env.WEB_PORT ?? "5173";
+  let beacon: UdpSocket | null = null;
+  let beaconTimer: ReturnType<typeof setInterval> | null = null;
+
+  const beaconPayload = (): string =>
+    JSON.stringify({
+      service: "linkcast",
+      version: 1,
+      name: osHostname(),
+      platform: process.platform,
+      signalPort: listeningPort || config.port,
+      webPort: WEB_PORT,
+    });
+
+  /** 255.255.255.255 之外，再按各网卡掩码算定向广播地址（更可靠） */
+  function broadcastTargets(): string[] {
+    const out = new Set<string>(["255.255.255.255"]);
+    for (const list of Object.values(networkInterfaces())) {
+      for (const a of list ?? []) {
+        const isV4 = a.family === "IPv4" || (a.family as unknown as number) === 4;
+        if (!isV4 || !a.netmask) continue;
+        try {
+          const ip = a.address.split(".").map((n) => Number(n) & 255);
+          const mask = a.netmask.split(".").map((n) => Number(n) & 255);
+          const bcast = ip.map((v, i) => (v & (mask[i] ?? 255)) | (~(mask[i] ?? 255) & 255));
+          out.add(bcast.join("."));
+        } catch {
+          /* 跳过异常网卡 */
+        }
+      }
+    }
+    return [...out];
+  }
+
+  function startBeacon(): void {
+    if (beacon) return;
+    try {
+      const sock = createSocket({ type: "udp4", reuseAddr: true });
+      sock.on("error", (err) => log.debug(`discovery beacon: ${err.message}`));
+      // 手机端主动探测 → 立即回包，发现更快
+      sock.on("message", (msg, rinfo) => {
+        if (msg.toString().trim() !== "LINKCAST_DISCOVER") return;
+        try {
+          sock.send(beaconPayload(), rinfo.port, rinfo.address);
+        } catch {
+          /* noop */
+        }
+      });
+      sock.bind(DISCOVERY_PORT, () => {
+        try {
+          sock.setBroadcast(true);
+        } catch {
+          /* noop */
+        }
+        const sendAll = () => {
+          const payload = beaconPayload();
+          for (const addr of broadcastTargets()) {
+            try {
+              sock.send(payload, DISCOVERY_PORT, addr);
+            } catch {
+              /* 某些网卡不可广播，忽略 */
+            }
+          }
+        };
+        sendAll();
+        beaconTimer = setInterval(sendAll, 2000);
+        beaconTimer.unref?.();
+        log.info(`discovery beacon on udp/${DISCOVERY_PORT}`);
+      });
+      beacon = sock;
+    } catch (err) {
+      log.debug(`discovery disabled: ${(err as Error).message}`);
+    }
+  }
+
+  function stopBeacon(): void {
+    if (beaconTimer) clearInterval(beaconTimer);
+    beaconTimer = null;
+    try {
+      beacon?.close();
+    } catch {
+      /* noop */
+    }
+    beacon = null;
+  }
 
   // 限流：加入总频率 60/分钟/来源；**无效房间码/密码** 10 次/分钟/来源（防爆破，§6.8）；
   // 连接级消息速率
@@ -752,6 +841,7 @@ export function createAppServer(config: ServerConfig): AppServer {
             const addr = http.address() as AddressInfo;
             listeningPort = addr.port;
             log.info(`listening on ${h}:${addr.port}`);
+            startBeacon();
             resolve(addr.port);
           });
         };
@@ -764,6 +854,7 @@ export function createAppServer(config: ServerConfig): AppServer {
     },
     async close() {
       clearInterval(timer);
+      stopBeacon();
       for (const ws of wss.clients) ws.close(1001, "server shutting down");
       await new Promise<void>((resolve) => wss.close(() => resolve()));
       await new Promise<void>((resolve, reject) => http.close((err) => (err ? reject(err) : resolve())));

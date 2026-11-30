@@ -141,8 +141,58 @@ object CastEngine {
 
     private val frameSink = org.webrtc.VideoSink { frame -> onCaptureFrame(frame) }
 
+    /** 截图请求：下一帧到达时抓一张全尺寸图 */
+    @Volatile
+    private var screenshotPending = false
+
+    /** 录制器（仅画面） */
+    private var recorder: ScreenRecorder? = null
+
+    fun isRecording(): Boolean = recorder?.isRecording() == true
+
+    /** 开始/停止录制，返回新的录制状态 */
+    @Synchronized
+    fun toggleRecording(): Boolean {
+        val track = videoTrack
+        val existing = recorder
+        if (existing != null) {
+            val name = runCatching { track?.let { existing.stop(it) } }.getOrNull()
+            recorder = null
+            log(if (name != null) "录制已保存：Movies/LinkCast/$name" else "录制已停止（未录制到画面）")
+            return false
+        }
+        val ctx = appCtx ?: return false
+        val egl = eglBase ?: return false
+        if (track == null || captureW <= 0) return false
+        val rec = ScreenRecorder(ctx, egl, captureW, captureH)
+        val ok = runCatching { rec.start(track) }.getOrDefault(false)
+        if (!ok) {
+            log("录制启动失败（该机型可能不支持边投边录），可改用电脑端录制")
+            return false
+        }
+        recorder = rec
+        log("开始录制（仅画面，保存到相册 Movies/LinkCast）")
+        return true
+    }
+
+    private fun stopRecording() {
+        val rec = recorder ?: return
+        recorder = null
+        runCatching { videoTrack?.let { rec.stop(it) } }
+    }
+
+    fun requestScreenshot(): Boolean {
+        if (!running || videoTrack == null) return false
+        screenshotPending = true
+        return true
+    }
+
     private fun onCaptureFrame(frame: VideoFrame) {
         framesSeen++
+        if (screenshotPending) {
+            screenshotPending = false
+            runCatching { saveFrameScreenshot(frame) }
+        }
         // 只有在「采集预览」可见（App 在前台）时才做帧采样。
         // 每帧 toI420 需要 GPU 回读，放在采集线程上会周期性卡住编码（表现为一秒一卡），
         // 所以后台投屏时一律不采样。
@@ -166,7 +216,47 @@ object CastEngine {
 
     private class FrameSample(val mean: Int, val bitmap: Bitmap?)
 
-    /** 一次 I420 转换同时算出平均亮度和 96×54 的预览图 */
+    /** 截图：把当前采集帧按原分辨率转成 JPEG 存相册 */
+    private fun saveFrameScreenshot(frame: VideoFrame) {
+        val src = frame.buffer
+        val i420: VideoFrame.I420Buffer = if (src is VideoFrame.I420Buffer) src else src.toI420() ?: return
+        try {
+            val w = i420.width
+            val h = i420.height
+            if (w <= 0 || h <= 0) return
+            val yStride = i420.strideY
+            val uStride = i420.strideU
+            val vStride = i420.strideV
+            val yData = i420.dataY
+            val uData = i420.dataU
+            val vData = i420.dataV
+            val pixels = IntArray(w * h)
+            for (y in 0 until h) {
+                val cy = y / 2
+                val row = y * yStride
+                val crow = cy * uStride
+                val crowV = cy * vStride
+                for (x in 0 until w) {
+                    val cx = x / 2
+                    val luma = ((yData.get(row + x).toInt() and 0xFF) - 16).coerceAtLeast(0)
+                    val u = (uData.get(crow + cx).toInt() and 0xFF) - 128
+                    val v = (vData.get(crowV + cx).toInt() and 0xFF) - 128
+                    val r = ((298 * luma + 409 * v + 128) shr 8).coerceIn(0, 255)
+                    val g = ((298 * luma - 100 * u - 208 * v + 128) shr 8).coerceIn(0, 255)
+                    val b = ((298 * luma + 516 * u + 128) shr 8).coerceIn(0, 255)
+                    pixels[y * w + x] = (0xFF shl 24) or (r shl 16) or (g shl 8) or b
+                }
+            }
+            val bmp = Bitmap.createBitmap(pixels, w, h, Bitmap.Config.ARGB_8888)
+            val ctx = appCtx
+            val ok = ctx != null && Screenshots.saveBitmap(ctx, bmp, "LinkCast-screen")
+            bmp.recycle()
+            log(if (ok) "截图已保存（相册 Pictures/LinkCast）" else "截图保存失败")
+        } finally {
+            if (i420 !== src) i420.release()
+        }
+    }
+
     private fun sampleFrame(frame: VideoFrame, withBitmap: Boolean): FrameSample? {
         val src = frame.buffer
         val i420: VideoFrame.I420Buffer = if (src is VideoFrame.I420Buffer) src else src.toI420() ?: return null
@@ -392,6 +482,7 @@ object CastEngine {
 
     private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean) {
         running = false
+        stopRecording()
         main.removeCallbacks(tickRunnable)
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
         for ((_, pc) in pcs) runCatching { pc.close() }
