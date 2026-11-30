@@ -341,6 +341,9 @@ object CastEngine {
         deviceName = name
         receiverBase = receiverUrl.trim()
         desiredRoomCode = roomCodeInput.trim()
+        autoScale = 1f
+        limitStreak = 0
+        lastLimitReason = ""
         roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
         roomPassword = password
         danmakuEnabled = true
@@ -482,6 +485,9 @@ object CastEngine {
 
     private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean) {
         running = false
+        autoScale = 1f
+        limitStreak = 0
+        lastLimitReason = ""
         stopRecording()
         main.removeCallbacks(tickRunnable)
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
@@ -586,13 +592,14 @@ object CastEngine {
         }
     }
 
-    /** 采集分辨率：取物理显示尺寸，长边按画质档位封顶（绝不放大） */
+    /** 长边按画质档位封顶后再乘自适应系数（网络/编码吃紧时自动降分辨率） */
     private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
         val (pw, ph) = realDisplaySize(ctx)
         var w = pw and 1.inv()
         var h = ph and 1.inv()
         val longSide = maxOf(w, h)
-        val cap = quality(ctx).maxLongSide
+        var cap = quality(ctx).maxLongSide
+        cap = (cap * autoScale).toInt()
         if (longSide > cap) {
             val scale = cap.toFloat() / longSide
             w = (w * scale).toInt() and 1.inv()
@@ -679,7 +686,9 @@ object CastEngine {
         eglBase = EglBase.create()
         // H.264 只开放 baseline/CBP（关闭 High profile）：部分机型的硬件解码器
         // 不接受 High profile，会表现为"已连接但一直黑屏"。baseline 全平台可解。
-        val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, false)
+        // H.264 profile：默认 baseline 兼容优先；设置里可切 High Profile（同码率更清晰，约 +10~15% 效率）
+        val highProfile = prefs(ctx).getString("h264Profile", "compat") == "quality"
+        val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, highProfile)
         val decoder = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
         val builder = PeerConnectionFactory.builder()
             .setVideoEncoderFactory(encoder)
@@ -1233,6 +1242,10 @@ object CastEngine {
     /** 画质受限原因（cpu / bandwidth / other / none），变化时写日志，用于判断卡顿来源 */
     private var lastLimitReason = ""
 
+    /** 自适应降分辨率系数（1.0 = 不降；网络/编码吃紧时逐步降到 0.6） */
+    private var autoScale = 1f
+    private var limitStreak = 0
+
     /** 编码输出尺寸/目标码率变化时写日志，便于判断"糊"是分辨率掉了还是码率不够 */
     private var lastEncInfo = ""
 
@@ -1249,12 +1262,25 @@ object CastEngine {
     }
 
     private fun reportLimitation(reason: String) {
-        if (reason.isEmpty() || reason == lastLimitReason) return
-        lastLimitReason = reason
-        when (reason) {
-            "cpu" -> log("画质受限：手机编码跟不上（CPU），建议在「投屏设置」里选流畅优先（720p）")
-            "bandwidth" -> log("画质受限：网络带宽不足（bandwidth），建议靠近路由器或用 5G Wi-Fi")
-            "none" -> log("画质受限解除，编码恢复正常")
+        if (reason.isEmpty()) return
+        if (reason != lastLimitReason) {
+            lastLimitReason = reason
+            when (reason) {
+                "cpu" -> log("画质受限：手机编码跟不上（CPU），建议在「投屏设置」里选流畅优先")
+                "bandwidth" -> log("画质受限：网络带宽不足（bandwidth），建议靠近路由器或用 5G Wi-Fi")
+                "none" -> log("画质受限解除，编码恢复正常")
+            }
+        }
+        if (reason == "none") {
+            limitStreak = 0
+            return
+        }
+        limitStreak++
+        // 连续 5 秒受限：自动降一档采集分辨率（最低 60%），优先保证流畅
+        if (limitStreak >= 5 && autoScale > 0.6f) {
+            autoScale = (autoScale * 0.75f).coerceAtLeast(0.6f)
+            limitStreak = 0
+            log("持续${if (reason == "cpu") "编码压力" else "带宽不足"}，自动把采集分辨率降到 ${(autoScale * 100).toInt()}%（优先保证流畅）")
         }
     }
 

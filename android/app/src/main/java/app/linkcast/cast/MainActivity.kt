@@ -111,6 +111,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
+        applySystemBarInsets()
 
         etHost = findViewById(R.id.etHost)
         etReceiver = findViewById(R.id.etReceiver)
@@ -318,6 +319,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 TextView(this).apply {
                     text = label
                     textSize = 12f
+                    maxLines = 1
+                    ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
                     setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lc_text))
                     layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
                 },
@@ -327,10 +330,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                     text = "使用"
                     textSize = 11f
                     isAllCaps = false
+                    isSingleLine = true
                     minWidth = 0
                     minimumWidth = 0
-                    setPadding(20, 0, 20, 0)
-                    layoutParams = LinearLayout.LayoutParams(LinearLayout.LayoutParams.WRAP_CONTENT, 34)
+                    setPadding(0, 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(dpToPx(56), dpToPx(32))
                     setOnClickListener {
                         etHost.setText(host)
                         if (etReceiver.text.isNullOrBlank()) {
@@ -397,10 +401,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 llAddresses.removeAllViews()
-                if (list.isEmpty()) {
+                // 链路本地 IPv6（fe80::）跨设备基本不可用，默认不显示，列表更清爽
+                val usable = list.filter { !it.linkLocal }
+                val shown = if (usable.isNotEmpty()) usable else list
+                if (shown.isEmpty()) {
                     addAddressRow("没有读到地址（确认电脑已启动、8787 端口可访问）", null)
                 } else {
-                    list.forEach { a ->
+                    shown.forEach { a ->
                         val label = buildString {
                             append(a.family)
                             append("  ")
@@ -411,6 +418,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                         }
                         addAddressRow(label, a.webUrl)
                     }
+                    val hidden = list.size - shown.size
+                    if (hidden > 0) addAddressRow("已隐藏 $hidden 个链路本地地址（跨设备通常不可用）", null)
                 }
             }
         }.start()
@@ -426,6 +435,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             TextView(this).apply {
                 text = label
                 textSize = 11f
+                maxLines = 1
+                ellipsize = android.text.TextUtils.TruncateAt.MIDDLE
                 setTextColor(ContextCompat.getColor(this@MainActivity, R.color.lc_text2))
                 layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
             },
@@ -436,13 +447,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                     text = "复制"
                     textSize = 10f
                     isAllCaps = false
+                    isSingleLine = true
                     minWidth = 0
                     minimumWidth = 0
-                    setPadding(16, 0, 16, 0)
-                    layoutParams = LinearLayout.LayoutParams(
-                        LinearLayout.LayoutParams.WRAP_CONTENT,
-                        32,
-                    )
+                    setPadding(0, 0, 0, 0)
+                    layoutParams = LinearLayout.LayoutParams(dpToPx(52), dpToPx(32))
                     setOnClickListener {
                         val cm = getSystemService(Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
                         cm.setPrimaryClip(android.content.ClipData.newPlainText("LinkCast", copyText))
@@ -454,11 +463,32 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         llAddresses.addView(row)
     }
 
+    private fun dpToPx(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
     override fun onStop() {
         CastEngine.setPreviewListener(null)
         if (CastEngine.listener === this) CastEngine.listener = null
         stopDiscovery()
         super.onStop()
+    }
+
+    /**
+     * Android 15（targetSdk 35）默认强制 edge-to-edge，内容会画到状态栏/导航栏下面，
+     * 标题会被系统状态栏、投屏胶囊挡住。这里按系统栏高度补齐页头与底部内边距。
+     */
+    private fun applySystemBarInsets() {
+        val header = findViewById<android.view.View>(R.id.headerBar)
+        val scroll = findViewById<android.view.View>(R.id.contentScroll)
+        val baseTop = header.paddingTop
+        val baseBottom = scroll.paddingBottom
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(
+            findViewById(android.R.id.content),
+        ) { _, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            header.setPadding(header.paddingLeft, baseTop + bars.top, header.paddingRight, header.paddingBottom)
+            scroll.setPadding(scroll.paddingLeft, scroll.paddingTop, scroll.paddingRight, baseBottom + bars.bottom)
+            insets
+        }
     }
 
     private fun refreshA11yButton() {

@@ -116,6 +116,18 @@ class SettingsActivity : AppCompatActivity() {
             hint("观看端解不出画面时，可尝试改成 VP8。")
         }
 
+        // ---- H.264 画质模式 ----
+        card(root, "H.264 画质模式（清晰度）") {
+            radio(
+                "h264Profile",
+                listOf(
+                    "compat" to "兼容优先（baseline，老设备都能解）",
+                    "quality" to "清晰优先（High Profile：同码率更清晰）",
+                ),
+            )
+            hint("清晰优先约提升 10~15% 压缩效率；极少数老观看端可能不兼容（出现黑屏就切回兼容）。改完需停止后重新开始投屏。")
+        }
+
         // ---- 降级策略 ----
         card(root, "带宽不足时的降级策略") {
             radio(
@@ -196,9 +208,15 @@ class SettingsActivity : AppCompatActivity() {
             }
         }
 
-        setContentView(
-            ScrollView(this).apply { addView(root) },
-        )
+        val scroll = ScrollView(this).apply { addView(root) }
+        setContentView(scroll)
+        androidx.core.view.ViewCompat.setOnApplyWindowInsetsListener(
+            findViewById(android.R.id.content),
+        ) { _, insets ->
+            val bars = insets.getInsets(androidx.core.view.WindowInsetsCompat.Type.systemBars())
+            scroll.setPadding(0, bars.top, 0, bars.bottom)
+            insets
+        }
     }
 
     override fun onSupportNavigateUp(): Boolean {
