@@ -154,6 +154,20 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             danmakuShow = !danmakuShow
             renderDanmakuState()
         }
+        // 弹幕输入行默认收起（不挡画面），点「💬 弹幕」再展开
+        val rowDanmaku = findViewById<android.view.View>(R.id.rowDanmakuInput)
+        findViewById<Button>(R.id.btnViewerDanmakuToggle).setOnClickListener {
+            if (danmakuEnabled) {
+                rowDanmaku.visibility = if (rowDanmaku.visibility == View.VISIBLE) View.GONE else View.VISIBLE
+                if (rowDanmaku.visibility == View.VISIBLE) {
+                    etDanmaku.requestFocus()
+                    (getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager)
+                        .showSoftInput(etDanmaku, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT)
+                } else {
+                    hideKeyboard()
+                }
+            }
+        }
         btnSendDanmaku.setOnClickListener {
             val text = etDanmaku.text.toString().trim()
             if (text.isNotEmpty() && danmakuEnabled) {
@@ -438,6 +452,13 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             etDanmaku.setText("")
         }
         renderDanmakuState()
+    }
+
+    private fun hideKeyboard() {
+        runCatching {
+            val imm = getSystemService(INPUT_METHOD_SERVICE) as android.view.inputmethod.InputMethodManager
+            imm.hideSoftInputFromWindow(etDanmaku.windowToken, 0)
+        }
     }
 
     private fun renderDanmakuState() {

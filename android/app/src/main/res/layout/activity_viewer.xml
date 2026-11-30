@@ -124,10 +124,12 @@
         android:padding="10dp">
 
         <LinearLayout
+            android:id="@+id/rowDanmakuInput"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
-            android:orientation="horizontal">
+            android:orientation="horizontal"
+            android:visibility="gone">
 
             <Button
                 android:id="@+id/btnViewerDanmaku"
@@ -183,6 +185,19 @@
                 android:layout_height="40dp"
                 android:backgroundTint="#33FFFFFF"
                 android:text="🔊 声音"
+                android:textAllCaps="false"
+                android:textColor="#FFFFFF"
+                android:textSize="13sp" />
+
+            <Button
+                android:id="@+id/btnViewerDanmakuToggle"
+                android:layout_width="wrap_content"
+                android:layout_height="40dp"
+                android:layout_marginStart="8dp"
+                android:backgroundTint="#33FFFFFF"
+                android:minWidth="0dp"
+                android:paddingHorizontal="10dp"
+                android:text="💬 弹幕"
                 android:textAllCaps="false"
                 android:textColor="#FFFFFF"
                 android:textSize="13sp" />

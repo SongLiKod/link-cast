@@ -61,6 +61,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [danmakuOn, setDanmakuOn] = useState(true);
   const [danmakuShow, setDanmakuShow] = useState(true);
   const [danmakuText, setDanmakuText] = useState("");
+  /** 全屏快捷弹幕输入条 */
+  const [dmBarOpen, setDmBarOpen] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
   // ---- 引用 ----
@@ -79,6 +81,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const mutedRef = useRef(true);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastMoveAtRef = useRef(0);
+  const dmBarOpenRef = useRef(false);
+  const dmInputRef = useRef<HTMLInputElement | null>(null);
+  const dmIdleTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
   const roomPeers = room?.peers ?? [];
   const others = roomPeers.filter((p) => p.deviceId !== selfId);
@@ -462,7 +467,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     hideControlsTimerRef.current = null;
     setControlsVisible(true);
     if (isFs) {
-      hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 5000);
+      hideControlsTimerRef.current = setTimeout(() => {
+        if (!dmBarOpenRef.current) setControlsVisible(false);
+      }, 5000);
     }
     return () => {
       if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
@@ -470,11 +477,27 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
   }, [isFs]);
 
+  // 退出全屏 / 房主关闭弹幕时收起快捷输入条
+  useEffect(() => {
+    dmBarOpenRef.current = dmBarOpen;
+    if (dmBarOpen && (!isFs || !danmakuOn)) {
+      setDmBarOpen(false);
+    }
+  }, [dmBarOpen, isFs, danmakuOn]);
+
+  useEffect(() => {
+    return () => {
+      if (dmIdleTimerRef.current) clearTimeout(dmIdleTimerRef.current);
+    };
+  }, []);
+
   function showControls(): void {
     if (!isFs) return;
     setControlsVisible(true);
     if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-    hideControlsTimerRef.current = setTimeout(() => setControlsVisible(false), 5000);
+    hideControlsTimerRef.current = setTimeout(() => {
+      if (!dmBarOpenRef.current) setControlsVisible(false);
+    }, 5000);
   }
 
   function onStagePointerMove(): void {
@@ -529,11 +552,46 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     setDanmakuShow((prev) => !prev);
   }
 
+  /** 全屏快捷弹幕：打开输入条，10 秒无操作自动收起，不影响观看 */
+  function openDanmakuBar(): void {
+    if (!danmakuOn) {
+      toast("房主已关闭弹幕", "warning");
+      return;
+    }
+    setDmBarOpen(true);
+    dmBarOpenRef.current = true;
+    setControlsVisible(true);
+    if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    window.setTimeout(() => dmInputRef.current?.focus(), 30);
+    resetDmIdle();
+  }
+
+  function closeDanmakuBar(): void {
+    setDmBarOpen(false);
+    dmBarOpenRef.current = false;
+    if (dmIdleTimerRef.current) {
+      clearTimeout(dmIdleTimerRef.current);
+      dmIdleTimerRef.current = null;
+    }
+  }
+
+  function resetDmIdle(): void {
+    if (dmIdleTimerRef.current) clearTimeout(dmIdleTimerRef.current);
+    dmIdleTimerRef.current = setTimeout(() => {
+      setDmBarOpen(false);
+      dmBarOpenRef.current = false;
+    }, 10_000);
+  }
+
   function sendDanmaku(): void {
     const text = danmakuText.trim();
     if (!text || !danmakuOn) return;
     signalRef.current?.send("danmaku.send", { text });
     setDanmakuText("");
+    if (dmBarOpenRef.current) {
+      resetDmIdle();
+      dmInputRef.current?.focus();
+    }
   }
 
   // ---- 录制 / 截图 / 文件 ----
@@ -760,9 +818,72 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             }
           />
           <DanmakuLayer items={danmakuItems} visible={danmakuOn && danmakuShow} />
+
+          {/* 全屏快捷弹幕：小胶囊输入条，10 秒无操作自动收起 */}
+          {isFs && dmBarOpen && (
+            <div
+              className="dm-quick"
+              onPointerDown={(e) => e.stopPropagation()}
+              onDoubleClick={(e) => e.stopPropagation()}
+            >
+              <input
+                ref={dmInputRef}
+                className="dm-quick-input"
+                value={danmakuText}
+                maxLength={200}
+                placeholder={danmakuOn ? "发条弹幕，回车发送…" : "弹幕已关闭"}
+                onChange={(e) => {
+                  setDanmakuText(e.target.value);
+                  resetDmIdle();
+                }}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter") {
+                    e.preventDefault();
+                    sendDanmaku();
+                  } else if (e.key === "Escape") {
+                    closeDanmakuBar();
+                    showControls();
+                  }
+                }}
+              />
+              <button
+                type="button"
+                className="dm-quick-send"
+                disabled={!danmakuOn || !danmakuText.trim()}
+                onClick={() => sendDanmaku()}
+              >
+                发送
+              </button>
+              <button
+                type="button"
+                className="dm-quick-close"
+                aria-label="关闭弹幕输入"
+                onClick={() => {
+                  closeDanmakuBar();
+                  showControls();
+                }}
+              >
+                ✕
+              </button>
+            </div>
+          )}
+
           <div className={`stage-actions ${isFs && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
             {isFs && (
               <>
+                <button
+                  className={`stage-btn ${dmBarOpen ? "active" : ""}`}
+                  disabled={!danmakuOn}
+                  title={danmakuOn ? (dmBarOpen ? "收起弹幕输入" : "发弹幕") : "房主已关闭弹幕"}
+                  aria-label="发弹幕"
+                  onClick={() => {
+                    if (dmBarOpen) closeDanmakuBar();
+                    else openDanmakuBar();
+                    showControls();
+                  }}
+                >
+                  💬
+                </button>
                 <button
                   className="stage-btn"
                   disabled={!hasAudio}
