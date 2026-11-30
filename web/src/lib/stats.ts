@@ -12,6 +12,10 @@ export interface StatsSample {
   candidatePairType: string;
   bytesReceived: number;
   timestamp: number;
+  /** 已解码帧数（用于在浏览器不报 framesPerSecond 时自己算帧率） */
+  framesDecoded: number;
+  /** 抖动缓冲平均停留时间（毫秒），用于无时钟同步时估算延迟 */
+  jitterBufferDelayMs: number;
 }
 
 function pickStat<T extends Record<string, unknown>>(report: RTCStatsReport, type: string): T | undefined {
@@ -23,7 +27,7 @@ function pickStat<T extends Record<string, unknown>>(report: RTCStatsReport, typ
 }
 
 /** 接收端：入站流统计 */
-export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number; ts: number } | null): Promise<StatsSample | null> {
+export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number; ts: number; frames?: number } | null): Promise<StatsSample | null> {
   const report = await pc.getStats();
   let inbound: Record<string, unknown> | undefined;
   let pair: Record<string, unknown> | undefined;
@@ -50,15 +54,29 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
   const mime = codecMime.get(String(inbound.codecId ?? "")) ?? "";
   const codec = mime.includes("/") ? (mime.split("/")[1] ?? "") : "";
 
+  // 帧率：优先用浏览器给的 framesPerSecond；为 0 时用 framesDecoded 增量自己算
+  const framesDecoded = Number(inbound.framesDecoded ?? 0);
+  let fps = Math.round(Number(inbound.framesPerSecond ?? 0));
+  if (fps <= 0 && last?.frames !== undefined && now > last.ts && framesDecoded > last.frames) {
+    fps = Math.round(((framesDecoded - last.frames) * 1000) / (now - last.ts));
+  }
+
+  // 抖动缓冲平均延迟：跨设备时钟不同步时用它 + RTT/2 估算端到端延迟
+  const jbDelay = Number(inbound.jitterBufferDelay ?? 0);
+  const jbCount = Number(inbound.jitterBufferEmittedCount ?? 0);
+  const jitterBufferDelayMs = jbCount > 0 ? Math.round((jbDelay / jbCount) * 1000) : 0;
+
   return {
     rttMs,
     lossPct,
     bitrateKbps,
-    fps: Math.round(Number(inbound.framesPerSecond ?? 0)),
+    fps,
     codec,
     candidatePairType: String((pair as Record<string, unknown> | undefined)?.candidatePairType ?? (pair as Record<string, unknown> | undefined)?.type ?? ""),
     bytesReceived: bytes,
     timestamp: now,
+    framesDecoded,
+    jitterBufferDelayMs,
   };
 }
 
@@ -89,7 +107,7 @@ export async function sampleOutbound(
 /** 定时采样器 */
 export class StatsSampler {
   private timer: ReturnType<typeof setInterval> | null = null;
-  private lastIn: { bytes: number; ts: number } | null = null;
+  private lastIn: { bytes: number; ts: number; frames?: number } | null = null;
   private lastOut: { bytes: number; ts: number } | null = null;
 
   constructor(
@@ -104,7 +122,7 @@ export class StatsSampler {
       if (this.pc.connectionState !== "connected") return;
       try {
         const inbound = await sampleInbound(this.pc, this.lastIn);
-        if (inbound) this.lastIn = { bytes: inbound.bytesReceived, ts: inbound.timestamp };
+        if (inbound) this.lastIn = { bytes: inbound.bytesReceived, ts: inbound.timestamp, frames: inbound.framesDecoded };
         const outbound = await sampleOutbound(this.pc, this.lastOut);
         if (outbound) this.lastOut = { bytes: outbound.bytesSent, ts: outbound.timestamp };
         this.onSample({ inbound, outbound });

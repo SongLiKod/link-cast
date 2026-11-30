@@ -47,6 +47,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [connState, setConnState] = useState<{ state: string; conn: "p2p" | "turn" | "none" }>({ state: "idle", conn: "none" });
   const [sample, setSample] = useState<StatsSample | null>(null);
   const [latencyMs, setLatencyMs] = useState(0);
+  const [latencyEstimated, setLatencyEstimated] = useState(false);
+  /** 最近一次收到发送端 latency.sample 的时间（超过 5s 就用估算值） */
+  const lastMetaAtRef = useRef(0);
   const [fit, setFit] = useState<CastFit>("fit");
   const [muted, setMuted] = useState(true);
   const [rec, setRec] = useState({ recording: false, elapsed: 0, bytes: 0 });
@@ -338,7 +341,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
 
     const link: Link = { session, transfer, sampler: null, inbox: null };
     link.sampler = new StatsSampler(session.pc, ({ inbound }) => {
-      if (inbound) setSample(inbound);
+      if (inbound) {
+        setSample(inbound);
+        // 没有收到发送端时钟样本（跨设备时钟不同步）时，用 RTT/2 + 抖动缓冲估算端到端延迟
+        if (Date.now() - lastMetaAtRef.current > 5000) {
+          const est = Math.round(inbound.rttMs / 2 + inbound.jitterBufferDelayMs);
+          if (est > 0) {
+            setLatencyMs(est);
+            setLatencyEstimated(true);
+          }
+        }
+      }
     });
     link.sampler.start();
     linkRef.current = link;
@@ -362,7 +375,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         try {
           const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean };
           if (frame.ch === "meta" && frame.t === "latency.sample" && frame.captureTs) {
-            setLatencyMs(Math.max(0, Date.now() - frame.captureTs));
+            const v = Date.now() - frame.captureTs;
+            // 只有双方时钟基本一致时这个值才有意义；负数/离谱值说明时钟不同步，改用统计估算
+            if (v > 0 && v < 5000) {
+              lastMetaAtRef.current = Date.now();
+              setLatencyEstimated(false);
+              setLatencyMs(Math.max(0, v));
+            }
           } else if (frame.ch === "meta" && frame.t === "pause") {
             setPausedBySender(frame.on === true);
           }
@@ -919,6 +938,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             overlay={
               <StatsBar
                 latencyMs={latencyMs}
+                estimated={latencyEstimated}
                 bitrateKbps={sample?.bitrateKbps ?? 0}
                 fps={sample?.fps ?? 0}
                 codec={sample?.codec ?? ""}
