@@ -601,6 +601,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (ok) hangup();
   }
 
+  /** 重连：重建信令与画面连接（画面卡住/黑屏时使用），会自动重新入房 */
+  function refreshConnection(): void {
+    teardownLink();
+    setHasVideo(false);
+    setJoining(true);
+    const sig = signalRef.current;
+    if (!sig) {
+      toast("信令尚未就绪，请稍后重试", "warning");
+      return;
+    }
+    sig.reconnectNow();
+    toast("正在重新连接房间…", "info");
+  }
+
   function hangup(): void {
     if (document.fullscreenElement === stageRef.current) void document.exitFullscreen().catch(() => undefined);
     if (recRef.current.recording) void recRef.current.stop();
@@ -702,6 +716,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           </button>
           <button className={`btn btn-sm ${isFs ? "btn-primary" : ""}`} onClick={() => void toggleFullscreen()}>
             {isFs ? "✕ 退出全屏" : "⛶ 全屏"}
+          </button>
+          <button
+            className="btn btn-sm"
+            title="重建信令与画面连接（画面卡住/黑屏时点我）"
+            onClick={() => refreshConnection()}
+          >
+            ⟳ 重连
           </button>
           <span className="spacer" />
           <button className="btn btn-sm btn-danger" onClick={() => void requestHangup()}>

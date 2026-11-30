@@ -158,6 +158,26 @@ export class SignalingClient {
     };
   }
 
+  /** 手动重连：立即断开当前 socket 并走正常重连流程（用于"刷新连接"按钮） */
+  reconnectNow(): void {
+    if (this.closedByUser) return;
+    this.stopHeartbeat();
+    if (this.backoff) {
+      clearTimeout(this.backoff);
+      this.backoff = null;
+    }
+    const socket = this.ws;
+    this.ws = null;
+    this.attempt = 0;
+    try {
+      socket?.close(4000, "manual reconnect");
+    } catch {
+      /* noop */
+    }
+    this.setStatus("reconnecting", { attempt: 0, delayMs: 0 });
+    this.scheduleReconnect();
+  }
+
   private scheduleReconnect(): void {
     if (this.closedByUser || this.backoff) return;
     this.attempt += 1;

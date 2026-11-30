@@ -213,8 +213,12 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             stalledSince = 0L
             ui.removeCallbacks(frameWatchdog)
             ui.postDelayed(frameWatchdog, 5000)
-            // 2) 让发送端重建会话，强制重新出关键帧
-            ViewerEngine.refreshVideo()
+            // 2) 让发送端重建会话，强制重新出关键帧；如果从来没收过画面则直接硬重连
+            if (renderedFrames == 0) {
+                ViewerEngine.hardReconnect()
+            } else {
+                ViewerEngine.refreshVideo()
+            }
         }
 
         onBackPressedDispatcher.addCallback(

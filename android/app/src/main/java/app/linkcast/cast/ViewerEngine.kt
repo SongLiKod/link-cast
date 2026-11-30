@@ -224,6 +224,31 @@ object ViewerEngine {
         join()
     }
 
+    /** 硬重连：信令半开/长时间连不上时，重建信令连接并重新入房 */
+    fun hardReconnect() {
+        if (!running) return
+        log("手动重连：重建信令与会话")
+        main.post {
+            if (!running) return@post
+            teardownPc()
+            runCatching { signaling?.close() }
+            signaling = null
+            connectedSince = 0L
+            lastDecodedFrames = -1L
+            lastReceivedFrames = -1L
+            noFrameRecoveries = 0
+            lastRecoveryAt = 0L
+            val url = "ws://${Hosts.forUrl(host)}:8787"
+            signaling = SignalingClient(
+                url,
+                { type, payload -> handleSignal(type, payload) },
+                { status -> onSignalStatus(status) },
+            )
+            signaling?.connect()
+            state("reconnecting", "正在重连…")
+        }
+    }
+
     /**
      * 手动刷新画面：
      * 观看页会先重挂渲染器，这里再请求发送端重建会话，强制重新出一个关键帧。

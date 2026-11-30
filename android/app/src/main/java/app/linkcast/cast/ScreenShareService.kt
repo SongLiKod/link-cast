@@ -10,8 +10,13 @@ import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
 import android.os.IBinder
+import android.os.Looper
 import android.os.PowerManager
 
 /**
@@ -28,6 +33,9 @@ class ScreenShareService : Service() {
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -54,6 +62,52 @@ class ScreenShareService : Service() {
         wakeLock = null
     }
 
+    /** Wi-Fi 高性能锁：息屏/后台时避免 Wi-Fi 进入省电模式导致推流断续 */
+    @SuppressLint("WakelockTimeout")
+    private fun acquireWifiLock() {
+        if (wifiLock?.isHeld == true) return
+        runCatching {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+            wifiLock = wm.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "LinkCast:wifi").apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+            CastEngine.logPublic("Wi-Fi 高性能模式已启用")
+        }
+    }
+
+    private fun releaseWifiLock() {
+        runCatching { wifiLock?.let { if (it.isHeld) it.release() } }
+        wifiLock = null
+    }
+
+    /**
+     * 监听网络变化：切换 Wi-Fi/移动网络、路由器重连后，旧的 WebSocket 可能变成半开状态，
+     * 这里主动让投屏引擎重连信令并重建会话，不需要用户手动刷新。
+     */
+    private fun registerNetworkCallback() {
+        if (networkCallback != null) return
+        runCatching {
+            val cm = getSystemService(ConnectivityManager::class.java)
+            val cb = object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    main.postDelayed({ if (CastEngine.isRunning()) CastEngine.onNetworkChanged() }, 1500)
+                }
+            }
+            cm.registerDefaultNetworkCallback(cb)
+            networkCallback = cb
+        }
+    }
+
+    private fun unregisterNetworkCallback() {
+        networkCallback?.let { cb ->
+            runCatching {
+                (getSystemService(ConnectivityManager::class.java)).unregisterNetworkCallback(cb)
+            }
+        }
+        networkCallback = null
+    }
+
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         createChannel()
         if (Build.VERSION.SDK_INT >= 34) {
@@ -65,6 +119,8 @@ class ScreenShareService : Service() {
         // 系统重启服务但没有有效采集授权：提示用户重新开始，而不是静默失败
         if (intent == null) {
             CastOverlay.hide()
+            unregisterNetworkCallback()
+            releaseWifiLock()
             releaseWakeLock()
             notifyInterrupted()
             stopSelf()
@@ -74,6 +130,8 @@ class ScreenShareService : Service() {
         // 通知栏「停止」
         if (intent.action == ACTION_STOP) {
             CastOverlay.hide()
+            unregisterNetworkCallback()
+            releaseWifiLock()
             releaseWakeLock()
             CastEngine.stopByUser()
             stopSelf()
@@ -94,12 +152,16 @@ class ScreenShareService : Service() {
         if (resultCode != Activity.RESULT_OK || data == null || host.isEmpty()) {
             CastEngine.listener?.onLog("服务参数缺失，停止")
             CastOverlay.hide()
+            unregisterNetworkCallback()
+            releaseWifiLock()
             releaseWakeLock()
             stopSelf()
             return START_NOT_STICKY
         }
 
         acquireWakeLock()
+        acquireWifiLock()
+        registerNetworkCallback()
         CastOverlay.show(this)
         CastEngine.start(applicationContext, data, host, name, receiverUrl, systemAudio, roomCodeInput)
         return START_STICKY
@@ -113,6 +175,8 @@ class ScreenShareService : Service() {
 
     override fun onDestroy() {
         CastOverlay.hide()
+        unregisterNetworkCallback()
+        releaseWifiLock()
         releaseWakeLock()
         if (CastEngine.isRunning()) {
             CastEngine.stopByUser()

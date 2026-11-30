@@ -341,6 +341,42 @@ object CastEngine {
         main.post { listener?.onRoomClosed("已停止") }
     }
 
+    /**
+     * 网络切换（Wi-Fi ↔ 移动网络、路由器重连）后旧 WebSocket 可能变成半开状态，
+     * 服务层会调用这里主动重连。
+     */
+    fun onNetworkChanged() {
+        if (!running) return
+        log("网络已变化，正在重连信令…")
+        reconnectSignaling("网络变化")
+    }
+
+    /** 手动刷新连接（发送端界面按钮）：重建信令与全部 PeerConnection，屏幕采集不中断 */
+    @Synchronized
+    fun refreshConnection() {
+        if (!running) return
+        log("手动刷新连接：重建信令与全部会话（采集继续）")
+        reconnectSignaling("手动刷新")
+    }
+
+    private fun reconnectSignaling(reason: String) {
+        main.post {
+            if (!running) return@post
+            for ((_, pc) in pcs) runCatching { pc.close() }
+            pcs.clear()
+            senders.clear()
+            channels.clear()
+            viewers.clear()
+            lastBytes.clear()
+            pendingIce.clear()
+            runCatching { signaling?.close() }
+            signaling = null
+            rejoinPending = true
+            log("$reason：正在重新连接信令…")
+            connectSignaling()
+        }
+    }
+
     /** 采集失败/房间结束/用户停止时，结束后台服务与悬浮提示 */
     private fun stopShareService() {
         val ctx = appCtx ?: return

@@ -47,6 +47,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var btnA11y: Button
     private lateinit var btnCreate: Button
     private lateinit var btnStop: Button
+    private lateinit var btnRefreshLink: Button
     private lateinit var tvSignal: TextView
     private lateinit var tvViewers: TextView
     private lateinit var tvBitrate: TextView
@@ -113,6 +114,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnA11y = findViewById(R.id.btnA11y)
         btnCreate = findViewById(R.id.btnCreate)
         btnStop = findViewById(R.id.btnStop)
+        btnRefreshLink = findViewById(R.id.btnRefreshLink)
+        btnRefreshLink.setOnClickListener {
+            CastEngine.refreshConnection()
+            Toast.makeText(this, "正在刷新连接（采集不中断）…", Toast.LENGTH_SHORT).show()
+        }
         tvSignal = findViewById(R.id.tvSignalStatus)
         tvViewers = findViewById(R.id.tvViewers)
         tvBitrate = findViewById(R.id.tvBitrate)
@@ -190,6 +196,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             // 进程存活但界面重建：恢复房间码/二维码，避免状态丢失
             btnCreate.isEnabled = false
             btnStop.isEnabled = true
+            btnRefreshLink.isEnabled = true
             val code = CastEngine.roomCode()
             if (code.isNotEmpty()) {
                 val link = CastEngine.linkUrl()
@@ -527,6 +534,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         btnCreate.isEnabled = false
         btnStop.isEnabled = true
+        btnRefreshLink.isEnabled = true
         appendLog("投屏服务已启动")
     }
 
@@ -536,6 +544,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         resetRoomUi()
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
+        btnRefreshLink.isEnabled = false
         appendLog("已停止投屏")
     }
 
@@ -635,6 +644,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         resetRoomUi()
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
+        btnRefreshLink.isEnabled = false
         stopService(Intent(this, ScreenShareService::class.java))
         appendLog("房间已结束：$reason")
     }

@@ -41,6 +41,10 @@ class SignalingClient(
     @Volatile
     private var connected = false
 
+    /** 最近一次收到服务端消息的时间（用于发现半开连接） */
+    @Volatile
+    private var lastInboundAt = 0L
+
     private var attempt = 0
     private val main = Handler(Looper.getMainLooper())
     private val outbox = ArrayDeque<JSONObject>()
@@ -93,10 +97,15 @@ class SignalingClient(
         stopPing()
         val r = object : Runnable {
             override fun run() {
-                if (connected) {
-                    send("ping", JSONObject().put("t", System.currentTimeMillis()))
-                    main.postDelayed(this, 10_000)
+                if (!connected) return
+                // 半开连接：TCP 还在但服务端早已失联，主动断开触发重连
+                val now = System.currentTimeMillis()
+                if (lastInboundAt > 0 && now - lastInboundAt > 45_000) {
+                    ws?.close(4000, "heartbeat timeout")
+                    return
                 }
+                send("ping", JSONObject().put("t", now))
+                main.postDelayed(this, 10_000)
             }
         }
         pingRunnable = r
@@ -119,6 +128,7 @@ class SignalingClient(
     private val listener = object : WebSocketListener() {
         override fun onOpen(webSocket: WebSocket, response: Response) {
             connected = true
+            lastInboundAt = System.currentTimeMillis()
             ws = webSocket
             attempt = 0
             main.post { onStatus("open") }
@@ -133,6 +143,7 @@ class SignalingClient(
         }
 
         override fun onMessage(webSocket: WebSocket, text: String) {
+            lastInboundAt = System.currentTimeMillis()
             try {
                 val m = JSONObject(text)
                 val type = m.optString("type")

@@ -556,6 +556,17 @@ export function SenderPage() {
     if (ok) signalRef.current?.send("room.kick", { deviceId });
   }
 
+  /** 刷新连接：重建全部观看端会话并重连信令（屏幕采集不中断） */
+  function refreshConnection(): void {
+    if (!roomRef.current) {
+      toast("还没有房间，先开始投屏", "warning");
+      return;
+    }
+    rebuildAllSessions();
+    signalRef.current?.reconnectNow();
+    toast("已刷新连接：重建会话并重连信令", "info");
+  }
+
   async function changeQuality(id: string): Promise<void> {
     const next = QUALITY_PRESETS.find((p) => p.id === id);
     if (!next) return;
@@ -814,6 +825,9 @@ export function SenderPage() {
           </button>
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 开始录制"}
+          </button>
+          <button className="btn btn-sm" onClick={refreshConnection} title="重建所有观看端会话并重连信令，采集不中断">
+            ⟳ 刷新连接
           </button>
           <span className="spacer" />
           <button className="btn btn-sm btn-danger" onClick={() => void requestHangup()}>
