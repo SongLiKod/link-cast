@@ -84,10 +84,10 @@ export interface QualityPreset {
 }
 
 export const QUALITY_PRESETS: QualityPreset[] = [
-  { id: "auto", label: "自动", maxHeight: 1080, fps: 60, maxBitrateKbps: 8000, requiresEntitlement: false },
+  { id: "auto", label: "自动", maxHeight: 1080, fps: 60, maxBitrateKbps: 10000, requiresEntitlement: false },
   { id: "smooth", label: "流畅", maxHeight: 720, fps: 30, maxBitrateKbps: 3000, requiresEntitlement: false },
-  { id: "hd", label: "高清 1080p", maxHeight: 1080, fps: 60, maxBitrateKbps: 10000, requiresEntitlement: false },
-  { id: "uhd", label: "超清 4K", maxHeight: 2160, fps: 60, maxBitrateKbps: 20000, requiresEntitlement: true },
+  { id: "hd", label: "高清 1080p", maxHeight: 1080, fps: 60, maxBitrateKbps: 12000, requiresEntitlement: false },
+  { id: "uhd", label: "超清 4K", maxHeight: 2160, fps: 60, maxBitrateKbps: 25000, requiresEntitlement: true },
   { id: "turbo", label: "极速 120fps", maxHeight: 1080, fps: 120, maxBitrateKbps: 20000, requiresEntitlement: true },
 ];
 

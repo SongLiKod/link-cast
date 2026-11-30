@@ -67,7 +67,7 @@ npm run dev:server     # 信令服务（tsx watch 热重载）
 ```bash
 # 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
 gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/apk/debug/
-gradle -p android assembleRelease   # 发布包（v0.3.7 沿用 debug 签名，可直接安装）
+gradle -p android assembleRelease   # 发布包（v0.3.8 沿用 debug 签名，可直接安装）
 ```
 
 同时具备发送端与观看端两种模式：
@@ -89,6 +89,7 @@ gradle -p android assembleRelease   # 发布包（v0.3.7 沿用 debug 签名，�
 - **跨网络投屏（TURN）**：见 [`deploy/turn/README.md`](deploy/turn/README.md)，部署 coturn 后把 `TURN_URL` / `TURN_SECRET` 配给信令服务即可，客户端无需改。
 - **切页面不断投屏**：Web 发送页常驻，切到首页/观看页只隐藏不卸载，采集流与房间都会保留；首页显示「● 正在投屏 · 房间 xxxxxx」和「返回投屏页」。
 - **首页可访问地址**：首页会列出本机所有可访问地址（多个 IPv4、IPv6、`.local` 主机名），每行可一键复制；信令服务默认监听 `::`（同时支持 IPv4/IPv6），并提供 `GET /net` 返回地址清单。三端（Web / Windows / Android）都会展示。
+- **画质提升（投电视/大屏更清晰）**：① 采集改用**物理分辨率**（`getRealMetrics`），不再"先降采样再被大屏放大"；② 档位码率大幅提高：自动=原生 ≤2560/12 Mbps、高清=1080p/12 Mbps、超清=4K/25 Mbps；③ 编码码率下限提到 0.8–3 Mbps、`screencastMinBitrate` 提到 800 kbps，避免带宽一抖就被压糊；④ Web 端 `contentHint` 默认 `detail`（屏幕内容优先清晰）；⑤ 发送端日志会打印 `编码输出：WxH@kbps（采集 WxH）`，码率偏低时直接提示换档/换 5GHz。
 - **流畅度优化**：① 采集预览的灰度自检只在预览可见时运行（之前后台也在每秒做一次 1080p GPU 回读，会周期性卡顿）；② 把高刷屏 90/120Hz 的采集源压到设定帧率；③ 每个观看端的视频 sender 设置 `maxFramerate`、`maxBitrate`、`MAINTAIN_FRAMERATE`（带宽不足时优先保帧率）；④ 日志打印 `qualityLimitationReason`（cpu / bandwidth）直接说明卡在哪。
 - **观看端稳定播放**：渲染器与解码器共用进程内唯一的 EGL 上下文（不会因为退出/重进用到已释放上下文而黑屏）；退到后台或切到其他应用不会结束观看（返回时自动补挂渲染并立即恢复画面）；窗口背景为纯黑，Surface 重建不闪白；连接成功但拿不到可解码帧时自动自愈：**收到了 RTP 却解不出帧 → 自动改用 VP8 重新协商**（H.264 硬解不兼容的机型），连 RTP 都没收到 → 请求发送端重建会话重新出关键帧。顶部状态栏会显示当前编解码（如 `H264 · 1920×1080 · 2.1 Mbps · 30 fps`）。
 - **后台稳定性**：投屏使用 `mediaProjection` 前台服务 + WakeLock + `START_STICKY`，并在开始投屏时引导开启悬浮提示权限与电池优化白名单；从最近任务划掉 App 不会停止服务。
@@ -98,7 +99,7 @@ gradle -p android assembleRelease   # 发布包（v0.3.7 沿用 debug 签名，�
 - **本机悬浮提示**：三档样式，可在「后台运行与悬浮提示设置」里切换 —— **关闭（默认）**：观看端完全没有遮挡；**小圆点**：14dp 绿点，观看端一个小黑点；**文字条**：`● 正在共享屏幕`，观看端一块黑色遮挡。原因：MediaProjection 会采集整个屏幕，唯一能把悬浮窗从录制里剔除的 API 是 `FLAG_SECURE`，被剔除的区域在观看端必然是黑色，**无法既本机可见又完全不影响画面**。关闭后可在通知栏和首页横幅确认投屏状态。窗口若被系统/目标应用移除，投屏期间每秒自检会自动补回来。
 - 在首页「后台运行与悬浮提示设置」可随时检查/开启悬浮窗权限、忽略电池优化和应用系统设置；小米/华为/OPPO 等还需在系统设置中允许自启动/后台运行。
 
-联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.3.7.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
+联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.3.8.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
 
 ### 发布（GitHub Actions）
 

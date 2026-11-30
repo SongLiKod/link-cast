@@ -63,12 +63,13 @@ class SettingsActivity : AppCompatActivity() {
             radio(
                 "castQuality",
                 listOf(
-                    "auto" to "自动（1080p / 6 Mbps）",
-                    "smooth" to "流畅（720p / 2.5 Mbps，最省 CPU）",
-                    "hd" to "高清（1080p / 8 Mbps）",
-                    "uhd" to "超清（1440p / 12 Mbps，较吃性能）",
+                    "auto" to "自动（原生分辨率，≤2560 / 12 Mbps）",
+                    "smooth" to "流畅（720p / 3 Mbps，最省 CPU）",
+                    "hd" to "高清（1080p / 12 Mbps）",
+                    "uhd" to "超清（4K / 25 Mbps，较吃性能）",
                 ),
             )
+            hint("投到电视/大屏建议「高清 1080p」以上；文字发虚多半是码率不够（Wi-Fi 建议 5GHz）。")
         }
 
         // ---- 帧率 ----

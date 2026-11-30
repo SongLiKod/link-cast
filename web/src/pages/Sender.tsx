@@ -103,7 +103,7 @@ export function SenderPage() {
   const [fpsOverride, setFpsOverride] = usePersistedState("linkcast.fps", "auto");
   const [bitrateOverride, setBitrateOverride] = usePersistedState("linkcast.bitrate", "auto");
   const [codecPrefRaw, setCodecPrefRaw] = usePersistedState("linkcast.codec", "auto");
-  const [contentHintPref, setContentHintPref] = usePersistedState("linkcast.contentHint", "auto");
+  const [contentHintPref, setContentHintPref] = usePersistedState("linkcast.contentHint", "detail");
   const [degradationRaw, setDegradationRaw] = usePersistedState("linkcast.degradation", "auto");
   const [icePolicyRaw, setIcePolicyRaw] = usePersistedState("linkcast.transport", "all");
   const setQualityId = (v: string) => setQualityIdRaw(v);

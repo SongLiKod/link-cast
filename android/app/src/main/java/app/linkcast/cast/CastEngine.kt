@@ -402,7 +402,7 @@ object CastEngine {
             darkSamples = 0
             lastDarkLogAt = 0L
             framesSeen = 0L
-            log("采集已启动 ${w}x${h}@30fps")
+            log("采集已启动 ${w}x${h}@${q0.fps}fps · 码率上限 ${q0.maxKbps / 1000}Mbps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
             stopInternal(leaveRoom = false, stopProjection = true)
@@ -556,22 +556,41 @@ object CastEngine {
     private fun quality(ctx: Context): Quality {
         val p = prefs(ctx)
         val fps = p.getString("castFps", "30")?.toIntOrNull()?.coerceIn(15, 60) ?: 30
+        // 码率给足：屏幕内容（文字/UI/视频）比摄像头画面更需要码率，否则大屏上会发虚
         val base = when (p.getString("castQuality", "auto")) {
-            "smooth" -> Quality(1280, fps, 2500)
-            "hd" -> Quality(1920, fps, 8000)
-            "uhd" -> Quality(2560, fps, 12000)
-            else -> Quality(1920, fps, 6000)
+            "smooth" -> Quality(1280, fps, 3000)
+            "hd" -> Quality(1920, fps, 12000)
+            "uhd" -> Quality(3840, fps, 25000)
+            else -> Quality(2560, fps, 12000)
         }
         // 码率可单独覆盖（0 / 空 = 跟随档位）
         val override = p.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
         return if (override > 0) base.copy(maxKbps = override) else base
     }
 
-    /** 采集分辨率：取当前显示尺寸，长边按画质档位封顶 */
+    /** 物理显示尺寸（getRealMetrics），避免用 App 窗口尺寸导致先降采样再放大 */
+    private fun realDisplaySize(ctx: Context): Pair<Int, Int> {
+        return try {
+            val dm = android.util.DisplayMetrics()
+            val dmgr = ctx.getSystemService(Context.DISPLAY_SERVICE) as android.hardware.display.DisplayManager
+            val display = dmgr.getDisplay(android.view.Display.DEFAULT_DISPLAY)
+            if (display != null) {
+                display.getRealMetrics(dm)
+                if (dm.widthPixels > 0 && dm.heightPixels > 0) return dm.widthPixels to dm.heightPixels
+            }
+            val rdm = ctx.resources.displayMetrics
+            rdm.widthPixels to rdm.heightPixels
+        } catch (t: Throwable) {
+            val rdm = ctx.resources.displayMetrics
+            rdm.widthPixels to rdm.heightPixels
+        }
+    }
+
+    /** 采集分辨率：取物理显示尺寸，长边按画质档位封顶（绝不放大） */
     private fun computeCaptureSize(ctx: Context): Pair<Int, Int> {
-        val dm = ctx.resources.displayMetrics
-        var w = dm.widthPixels and 1.inv()
-        var h = dm.heightPixels and 1.inv()
+        val (pw, ph) = realDisplaySize(ctx)
+        var w = pw and 1.inv()
+        var h = ph and 1.inv()
         val longSide = maxOf(w, h)
         val cap = quality(ctx).maxLongSide
         if (longSide > cap) {
@@ -983,7 +1002,7 @@ object CastEngine {
             sdpSemantics = PeerConnection.SdpSemantics.UNIFIED_PLAN
             continualGatheringPolicy = PeerConnection.ContinualGatheringPolicy.GATHER_CONTINUALLY
             // 屏幕共享：给一个最低码率，避免自适应把画面压到糊/卡
-            screencastMinBitrate = 200_000
+            screencastMinBitrate = 800_000
             if (p.getString("castTransport", "auto") == "relay") {
                 iceTransportsType = PeerConnection.IceTransportsType.RELAY
             }
@@ -1066,12 +1085,13 @@ object CastEngine {
             for (enc in params.encodings) {
                 enc.maxFramerate = q.fps
                 enc.maxBitrateBps = q.maxKbps * 1000
-                enc.minBitrateBps = 300 * 1000
+                // 码率下限：避免 BWE 一波动就把画面压糊（屏幕内容对低码率非常敏感）
+                enc.minBitrateBps = maxOf(800_000, q.maxKbps * 250)
                 enc.networkPriority = 1
             }
             val ok = sender.setParameters(params)
             log(
-                if (ok) "[$peerId] 编码参数：${q.fps}fps / 上限 ${q.maxKbps}kbps / 帧率优先"
+                if (ok) "[$peerId] 编码参数：${q.fps}fps / 上限 ${q.maxKbps}kbps / 下限 ${maxOf(800, q.maxKbps / 4)}kbps"
                 else "[$peerId] 编码参数被拒绝（继续使用默认值）",
             )
         } catch (t: Throwable) {
@@ -1213,6 +1233,21 @@ object CastEngine {
     /** 画质受限原因（cpu / bandwidth / other / none），变化时写日志，用于判断卡顿来源 */
     private var lastLimitReason = ""
 
+    /** 编码输出尺寸/目标码率变化时写日志，便于判断"糊"是分辨率掉了还是码率不够 */
+    private var lastEncInfo = ""
+
+    private fun maybeLogEncodeInfo(w: Int, h: Int, targetBps: Long) {
+        if (w <= 0 || h <= 0) return
+        val kbps = if (targetBps > 0) targetBps / 1000 else 0
+        val info = "${w}x${h}@${if (kbps > 0) "${kbps}kbps" else "?"}"
+        if (info == lastEncInfo) return
+        lastEncInfo = info
+        log(
+            "编码输出：$info（采集 ${captureW}x${captureH}）" +
+                if (kbps in 1..1500) "· 码率偏低，大屏会发虚，可换「超清」或改用 5GHz Wi-Fi" else "",
+        )
+    }
+
     private fun reportLimitation(reason: String) {
         if (reason.isEmpty() || reason == lastLimitReason) return
         lastLimitReason = reason
@@ -1256,6 +1291,9 @@ object CastEngine {
             var codecId = ""
             var rtt = 0
             var limitReason = ""
+            var encW = 0
+            var encH = 0
+            var targetBps = 0L
             for (s in stats.values) {
                 val m = s.members
                 when (s.type) {
@@ -1266,6 +1304,9 @@ object CastEngine {
                             fps = (m["framesPerSecond"] as? Number)?.toInt() ?: 0
                             codecId = m["codecId"] as? String ?: codecId
                             limitReason = (m["qualityLimitationReason"] as? String) ?: ""
+                            encW = (m["frameWidth"] as? Number)?.toInt() ?: encW
+                            encH = (m["frameHeight"] as? Number)?.toInt() ?: encH
+                            targetBps = (m["targetBitrate"] as? Number)?.toLong() ?: targetBps
                         }
                     }
 
@@ -1278,6 +1319,7 @@ object CastEngine {
                 }
             }
             reportLimitation(limitReason)
+            maybeLogEncodeInfo(encW, encH, targetBps)
             val codecName = (codecMap[codecId] ?: "").substringAfter("/")
             val now = System.currentTimeMillis()
             val prev = lastBytes[peerId]

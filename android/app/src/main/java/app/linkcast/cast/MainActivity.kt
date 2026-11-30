@@ -367,8 +367,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         val quality = when (prefs.getString("castQuality", "auto")) {
             "smooth" -> "流畅 720p"
             "hd" -> "高清 1080p"
-            "uhd" -> "超清 1440p"
-            else -> "自动 1080p"
+            "uhd" -> "超清 4K"
+            else -> "自动（原生）"
         }
         val fps = prefs.getString("castFps", "30") ?: "30"
         val codec = when (prefs.getString("castCodec", "auto")) {
