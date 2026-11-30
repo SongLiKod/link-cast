@@ -63,6 +63,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [danmakuText, setDanmakuText] = useState("");
   /** 全屏快捷弹幕输入条 */
   const [dmBarOpen, setDmBarOpen] = useState(false);
+  /** 发送端暂停共享（通过 meta 通道通知） */
+  const [pausedBySender, setPausedBySender] = useState(false);
+  const [inPip, setInPip] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
   // ---- 引用 ----
@@ -350,9 +353,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       ch.onmessage = (ev) => {
         if (typeof ev.data !== "string") return;
         try {
-          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number };
+          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean };
           if (frame.ch === "meta" && frame.t === "latency.sample" && frame.captureTs) {
             setLatencyMs(Math.max(0, Date.now() - frame.captureTs));
+          } else if (frame.ch === "meta" && frame.t === "pause") {
+            setPausedBySender(frame.on === true);
           }
         } catch {
           /* 忽略非 JSON */
@@ -594,6 +599,87 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
+  // ---- 画中画（PiP）----
+
+  async function togglePip(): Promise<void> {
+    const video = videoRef.current;
+    if (!video) return;
+    try {
+      if (document.pictureInPictureElement) {
+        await document.exitPictureInPicture();
+        return;
+      }
+      if (!document.pictureInPictureEnabled || typeof video.requestPictureInPicture !== "function") {
+        toast("当前浏览器不支持画中画", "warning");
+        return;
+      }
+      await video.requestPictureInPicture();
+    } catch (err) {
+      toast(`画中画失败：${(err as Error).message}`, "warning");
+    }
+  }
+
+  useEffect(() => {
+    const video = videoRef.current;
+    if (!video) return;
+    const onEnter = () => setInPip(true);
+    const onLeave = () => setInPip(false);
+    video.addEventListener("enterpictureinpicture", onEnter);
+    video.addEventListener("leavepictureinpicture", onLeave);
+    return () => {
+      video.removeEventListener("enterpictureinpicture", onEnter);
+      video.removeEventListener("leavepictureinpicture", onLeave);
+    };
+  }, []);
+
+  // ---- 键盘快捷键（F 全屏 / M 静音 / D 弹幕 / 空格 暂停画面 / Esc 关弹幕条）----
+  useEffect(() => {
+    const onKey = (e: KeyboardEvent) => {
+      const el = e.target as HTMLElement | null;
+      const typing = !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.isContentEditable);
+      if (typing) return;
+      if (e.ctrlKey || e.metaKey || e.altKey) return;
+      switch (e.key.toLowerCase()) {
+        case "f":
+          e.preventDefault();
+          void toggleFullscreen();
+          break;
+        case "m":
+          e.preventDefault();
+          setMuted((prev) => !prev);
+          break;
+        case "d":
+          e.preventDefault();
+          if (isFs) {
+            if (dmBarOpen) closeDanmakuBar();
+            else openDanmakuBar();
+          } else {
+            const input = document.querySelector<HTMLInputElement>(".danmaku-bar input");
+            input?.focus();
+          }
+          break;
+        case "p":
+          e.preventDefault();
+          void togglePip();
+          break;
+        case " ":
+          e.preventDefault();
+          {
+            const v = videoRef.current;
+            if (v) {
+              if (v.paused) void v.play().catch(() => undefined);
+              else v.pause();
+            }
+          }
+          break;
+        default:
+          break;
+      }
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [isFs, dmBarOpen, muted]);
+
   // ---- 录制 / 截图 / 文件 ----
 
   async function toggleRecord(): Promise<void> {
@@ -777,6 +863,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           </button>
           <button
             className="btn btn-sm"
+            title="画中画：边看边做别的（快捷键 P）"
+            onClick={() => void togglePip()}
+          >
+            ⧉ 画中画
+          </button>
+          <button
+            className="btn btn-sm"
             title="重建信令与画面连接（画面卡住/黑屏时点我）"
             onClick={() => refreshConnection()}
           >
@@ -818,6 +911,12 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             }
           />
           <DanmakuLayer items={danmakuItems} visible={danmakuOn && danmakuShow} />
+
+          {pausedBySender && (
+            <div className="cast-paused">
+              <span>⏸</span> 发送端已暂停共享
+            </div>
+          )}
 
           {/* 全屏快捷弹幕：小胶囊输入条，10 秒无操作自动收起 */}
           {isFs && dmBarOpen && (
@@ -936,6 +1035,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                 </button>
               </>
             )}
+            <button
+              className={`stage-btn ${inPip ? "active" : ""}`}
+              title={inPip ? "退出画中画" : "画中画（边看边做别的）"}
+              aria-label="画中画"
+              onClick={() => {
+                void togglePip();
+                showControls();
+              }}
+            >
+              ⧉
+            </button>
             <button
               className="stage-btn"
               title={isFs ? "退出全屏" : "全屏观看"}

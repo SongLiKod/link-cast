@@ -60,6 +60,7 @@ object CastEngine {
         fun onCtrlRequest(fromId: String, fromName: String)
         fun onDanmaku(fromName: String, text: String)
         fun onDanmakuEnabled(enabled: Boolean)
+        fun onApprovalRequest(deviceId: String, deviceName: String)
         fun onLog(line: String)
     }
 
@@ -92,6 +93,8 @@ object CastEngine {
     private var receiverBase = ""
     private var wantSystemAudio = false
     private var desiredRoomCode = ""
+    private var roomMode = "open"
+    private var roomPassword = ""
     private var danmakuEnabled = true
     private var roomCode = ""
     private var roomQrToken = ""
@@ -238,6 +241,8 @@ object CastEngine {
         receiverUrl: String = "",
         systemAudio: Boolean = false,
         roomCodeInput: String = "",
+        mode: String = "open",
+        password: String = "",
     ) {
         if (running) return
         running = true
@@ -246,6 +251,8 @@ object CastEngine {
         deviceName = name
         receiverBase = receiverUrl.trim()
         desiredRoomCode = roomCodeInput.trim()
+        roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
+        roomPassword = password
         danmakuEnabled = true
         joinedOnce = false
         rejoinPending = false
@@ -622,10 +629,11 @@ object CastEngine {
 
     private fun createRoom() {
         val ctx = appCtx ?: return
-        val req = JSONObject().put("mode", "open").put("device", deviceMsg(ctx))
+        val req = JSONObject().put("mode", roomMode).put("device", deviceMsg(ctx))
+        if (roomMode == "password" && roomPassword.isNotBlank()) req.put("password", roomPassword)
         if (desiredRoomCode.isNotEmpty()) req.put("roomCode", desiredRoomCode)
         signaling?.send("room.create", req)
-        log("已请求创建房间…")
+        log("已请求创建房间（${if (roomMode == "password") "密码房" else if (roomMode == "approval") "审批房" else "开放"}）…")
     }
 
     /** 房主开关弹幕 */
@@ -772,6 +780,13 @@ object CastEngine {
                 main.post { listener?.onCtrlRequest(from, peerName) }
             }
 
+            "room.approval_request" -> {
+                val peer = payload.optJSONObject("peer") ?: return
+                val id = peer.optString("deviceId")
+                val peerName = peer.optString("deviceName", "设备")
+                if (id.isNotEmpty()) main.post { listener?.onApprovalRequest(id, peerName) }
+            }
+
             "room.danmaku" -> {
                 val enabled = payload.optBoolean("enabled", true)
                 danmakuEnabled = enabled
@@ -829,6 +844,24 @@ object CastEngine {
     }
 
     private val JSONArray_NULL = org.json.JSONArray()
+
+    /** 审批房：允许/拒绝加入 */
+    fun respondApproval(deviceId: String, grant: Boolean) {
+        signaling?.send(
+            if (grant) "room.approve" else "room.reject",
+            JSONObject().put("deviceId", deviceId),
+        )
+        log(if (grant) "已批准 $deviceId 加入" else "已拒绝 $deviceId 加入")
+    }
+
+    /** 当前房间的观看端列表（deviceId → 名称/平台/延迟） */
+    fun viewerList(): List<JSONObject> = viewers.values.map { it }
+
+    /** 踢出观看端（房主权限） */
+    fun kickViewer(deviceId: String) {
+        signaling?.send("room.kick", JSONObject().put("deviceId", deviceId))
+        log("已请求移出观看端：$deviceId")
+    }
 
     fun respondControl(fromId: String, grant: Boolean) {
         signaling?.send(

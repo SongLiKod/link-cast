@@ -159,11 +159,23 @@ class ScreenShareService : Service() {
             return START_NOT_STICKY
         }
 
+        val mode = intent.getStringExtra("roomMode") ?: "open"
+        val password = intent.getStringExtra("roomPassword") ?: ""
         acquireWakeLock()
         acquireWifiLock()
         registerNetworkCallback()
         CastOverlay.show(this)
-        CastEngine.start(applicationContext, data, host, name, receiverUrl, systemAudio, roomCodeInput)
+        CastEngine.start(
+            applicationContext,
+            data,
+            host,
+            name,
+            receiverUrl,
+            systemAudio,
+            roomCodeInput,
+            mode,
+            password,
+        )
         return START_STICKY
     }
 

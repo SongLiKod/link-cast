@@ -66,7 +66,7 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
 export async function sampleOutbound(
   pc: RTCPeerConnection,
   last: { bytes: number; ts: number } | null,
-): Promise<{ bitrateKbps: number; fps: number; bytesSent: number; timestamp: number } | null> {
+): Promise<{ bitrateKbps: number; fps: number; bytesSent: number; timestamp: number; limitation: string } | null> {
   const report = await pc.getStats();
   let outbound: Record<string, unknown> | undefined;
   report.forEach((s) => {
@@ -77,7 +77,13 @@ export async function sampleOutbound(
   const bytes = Number(outbound.bytesSent ?? 0);
   let bitrateKbps = 0;
   if (last && now - last.ts > 0) bitrateKbps = Math.round(((bytes - last.bytes) * 8) / (now - last.ts));
-  return { bitrateKbps, fps: Math.round(Number(outbound.framesPerSecond ?? 0)), bytesSent: bytes, timestamp: now };
+  return {
+    bitrateKbps,
+    fps: Math.round(Number(outbound.framesPerSecond ?? 0)),
+    bytesSent: bytes,
+    timestamp: now,
+    limitation: String(outbound.qualityLimitationReason ?? ""),
+  };
 }
 
 /** 定时采样器 */

@@ -1501,3 +1501,24 @@ hr.sep {
     height: 38px;
   }
 }
+
+/* ---- 发送端暂停提示（观看端） ---- */
+.cast-paused {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  transform: translate(-50%, -50%);
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 18px;
+  border-radius: 999px;
+  background: rgba(16, 24, 40, 0.68);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  color: #fff;
+  font-size: 14px;
+  font-weight: 600;
+  backdrop-filter: blur(6px);
+  pointer-events: none;
+  z-index: 3;
+}

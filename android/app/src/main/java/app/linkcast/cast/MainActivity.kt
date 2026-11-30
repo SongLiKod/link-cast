@@ -45,6 +45,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var etJoin: EditText
     private lateinit var cbSystemAudio: CheckBox
     private lateinit var btnA11y: Button
+    private lateinit var spRoomMode: android.widget.Spinner
+    private lateinit var etRoomPassword: EditText
     private lateinit var btnCreate: Button
     private lateinit var btnStop: Button
     private lateinit var btnRefreshLink: Button
@@ -112,6 +114,21 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         etJoin = findViewById(R.id.etJoin)
         cbSystemAudio = findViewById(R.id.cbSystemAudio)
         btnA11y = findViewById(R.id.btnA11y)
+        spRoomMode = findViewById(R.id.spRoomMode)
+        etRoomPassword = findViewById(R.id.etRoomPassword)
+        spRoomMode.adapter = android.widget.ArrayAdapter(
+            this,
+            android.R.layout.simple_spinner_item,
+            listOf("开放（凭码即可加入）", "密码保护", "需要我审批"),
+        ).apply { setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item) }
+        spRoomMode.setSelection(prefs.getInt("roomModeIndex", 0).coerceIn(0, 2))
+        spRoomMode.onItemSelectedListener = object : android.widget.AdapterView.OnItemSelectedListener {
+            override fun onItemSelected(parent: android.widget.AdapterView<*>?, v: android.view.View?, position: Int, id: Long) {
+                etRoomPassword.visibility = if (position == 1) android.view.View.VISIBLE else android.view.View.GONE
+            }
+
+            override fun onNothingSelected(parent: android.widget.AdapterView<*>?) = Unit
+        }
         btnCreate = findViewById(R.id.btnCreate)
         btnStop = findViewById(R.id.btnStop)
         btnRefreshLink = findViewById(R.id.btnRefreshLink)
@@ -121,6 +138,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         }
         tvSignal = findViewById(R.id.tvSignalStatus)
         tvViewers = findViewById(R.id.tvViewers)
+        tvViewers.setOnClickListener { showViewersDialog() }
         tvBitrate = findViewById(R.id.tvBitrate)
         tvFps = findViewById(R.id.tvFps)
         tvRtt = findViewById(R.id.tvRtt)
@@ -500,6 +518,12 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     }
 
     private fun startShareFlow() {
+        // 密码房：先校验密码
+        if (spRoomMode.selectedItemPosition == 1 && etRoomPassword.text.toString().trim().length < 4) {
+            Toast.makeText(this, "密码房需要至少 4 位密码", Toast.LENGTH_SHORT).show()
+            etRoomPassword.requestFocus()
+            return
+        }
         val needed = mutableListOf<String>()
         if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
             needed += Manifest.permission.POST_NOTIFICATIONS
@@ -523,6 +547,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     }
 
     private fun startShareService(code: Int, data: Intent) {
+        val mode = when (spRoomMode.selectedItemPosition) {
+            1 -> "password"
+            2 -> "approval"
+            else -> "open"
+        }
         val intent = Intent(this, ScreenShareService::class.java)
             .putExtra("resultCode", code)
             .putExtra("data", data)
@@ -531,6 +560,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             .putExtra("receiverUrl", receiverInput())
             .putExtra("roomCode", etRoomCode.text.toString().trim())
             .putExtra("systemAudio", cbSystemAudio.isChecked)
+            .putExtra("roomMode", mode)
+            .putExtra("roomPassword", etRoomPassword.text.toString())
+        prefs.edit()
+            .putInt("roomModeIndex", spRoomMode.selectedItemPosition)
+            .apply()
         if (Build.VERSION.SDK_INT >= 26) startForegroundService(intent) else startService(intent)
         btnCreate.isEnabled = false
         btnStop.isEnabled = true
@@ -665,6 +699,48 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvFps.text = "帧率 $fps fps"
         tvRtt.text = "RTT $rttMs ms"
         tvCodec.text = if (codec.isNotEmpty()) codec.uppercase() else ""
+    }
+
+    override fun onApprovalRequest(deviceId: String, deviceName: String) {
+        AlertDialog.Builder(this)
+            .setTitle("加入请求")
+            .setMessage("「$deviceName」请求加入你的投屏房间。")
+            .setPositiveButton("允许") { _, _ -> CastEngine.respondApproval(deviceId, true) }
+            .setNegativeButton("拒绝") { _, _ -> CastEngine.respondApproval(deviceId, false) }
+            .setCancelable(false)
+            .show()
+    }
+
+    /** 点击「观看端 N」查看列表，可长按/点选踢人 */
+    private fun showViewersDialog() {
+        if (!CastEngine.isRunning()) {
+            Toast.makeText(this, "开始投屏后这里会显示观看端", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val list = CastEngine.viewerList()
+        if (list.isEmpty()) {
+            Toast.makeText(this, "还没有观看端加入", Toast.LENGTH_SHORT).show()
+            return
+        }
+        val labels = list.map { o ->
+            val name = o.optString("deviceName", "设备")
+            val platform = o.optString("platform", "")
+            if (platform.isEmpty()) name else "$name（$platform）"
+        }.toTypedArray()
+        AlertDialog.Builder(this)
+            .setTitle("观看端（${list.size}）· 点一项可移出")
+            .setItems(labels) { _, which ->
+                val id = list[which].optString("deviceId")
+                val name = list[which].optString("deviceName", "设备")
+                AlertDialog.Builder(this)
+                    .setTitle("移出「$name」？")
+                    .setMessage("该设备会立即断开，可再次加入。")
+                    .setPositiveButton("移出") { _, _ -> CastEngine.kickViewer(id) }
+                    .setNegativeButton("取消", null)
+                    .show()
+            }
+            .setPositiveButton("关闭", null)
+            .show()
     }
 
     override fun onCtrlRequest(fromId: String, fromName: String) {

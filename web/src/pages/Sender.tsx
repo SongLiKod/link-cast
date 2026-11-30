@@ -80,6 +80,8 @@ export function SenderPage() {
   const [room, setRoom] = useState<RoomSummary | null>(null);
   const [pendingPeers, setPendingPeers] = useState<Peer[]>([]);
   const [sharing, setSharing] = useState(false);
+  /** 暂停共享（画面冻结，观看端显示"已暂停"；连接与房间保留） */
+  const [paused, setPaused] = useState(false);
   /** 本次采集是否带系统声音（决定提示与诊断展示） */
   const [audioOn, setAudioOn] = useState(false);
   const [mode, setMode] = useState<RoomMode>("open");
@@ -461,6 +463,7 @@ export function SenderPage() {
         toast("当前浏览器不支持采集系统声音，已仅共享画面", "warning", 8000);
       }
       streamRef.current = stream;
+      setPaused(false);
       const audioTracks = stream.getAudioTracks();
       setAudioOn(audioTracks.length > 0);
       if (audioTracks.length === 0) {
@@ -505,6 +508,17 @@ export function SenderPage() {
     }
   }
 
+  /** 暂停/恢复共享：只冻结视频轨，房间与连接保持，观看端会显示"已暂停" */
+  function togglePause(): void {
+    const next = !paused;
+    setPaused(next);
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track) track.enabled = !next;
+    const frame = JSON.stringify({ ch: "meta", t: "pause", on: next });
+    for (const [, link] of linksRef.current) link.session.sendOn("meta", frame);
+    toast(next ? "已暂停共享（观看端显示已暂停，连接保留）" : "已恢复共享", "info");
+  }
+
   function stopAllViewers(): void {
     for (const id of [...linksRef.current.keys()]) teardownViewer(id);
   }
@@ -518,6 +532,7 @@ export function SenderPage() {
     streamRef.current?.getTracks().forEach((t) => t.stop());
     streamRef.current = null;
     setSharing(false);
+    setPaused(false);
     setAudioOn(false);
     stopAllViewers();
     setOutStats({ bitrateKbps: 0, fps: 0, codec: "" });
@@ -714,12 +729,16 @@ export function SenderPage() {
     setPendingPeers((prev) => prev.filter((p) => p.deviceId !== deviceId));
   }
 
-  // ---- 出站码率/帧率显示（§9.3 FR-AV-07）----
+  // ---- 出站码率/帧率显示 + 画质自动降档（§9.3 FR-AV-07）----
+  const limitStreakRef = useRef(0);
+  const autoDowngradedRef = useRef(false);
+
   useEffect(() => {
     const timer = setInterval(async () => {
       const first = [...linksRef.current.values()][0];
       if (!first) {
         outSampleRef.current = null;
+        limitStreakRef.current = 0;
         setOutStats((prev) => (prev.bitrateKbps === 0 && prev.fps === 0 ? prev : { bitrateKbps: 0, fps: 0, codec: "" }));
         return;
       }
@@ -728,13 +747,28 @@ export function SenderPage() {
         if (s) {
           outSampleRef.current = { bytes: s.bytesSent, ts: s.timestamp };
           setOutStats((prev) => ({ ...prev, bitrateKbps: s.bitrateKbps, fps: s.fps }));
+
+          // 连续 3 秒 CPU 受限 → 自动降档到「流畅」，避免画面越来越卡
+          if (s.limitation === "cpu") limitStreakRef.current += 1;
+          else limitStreakRef.current = 0;
+          if (
+            limitStreakRef.current >= 3 &&
+            !autoDowngradedRef.current &&
+            (qualityId === "hd" || qualityId === "uhd" || qualityId === "turbo")
+          ) {
+            autoDowngradedRef.current = true;
+            limitStreakRef.current = 0;
+            toast("检测到编码压力较大，已自动降为「流畅 720p」；可在参数与传输里改回", "info", 8000);
+            void changeQuality("smooth");
+          }
         }
       } catch {
         /* 采样失败忽略 */
       }
     }, 1000);
     return () => clearInterval(timer);
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [qualityId]);
 
   // ---- 诊断（NFR-USAB-02）----
   function diagItems(): DiagItem[] {
@@ -823,6 +857,11 @@ export function SenderPage() {
           <button className="btn btn-sm" onClick={() => (sharing ? stopShare() : void startShare())}>
             {sharing ? "停止共享" : "重新共享"}
           </button>
+          {sharing && (
+            <button className={`btn btn-sm ${paused ? "btn-primary" : ""}`} onClick={togglePause}>
+              {paused ? "▶ 恢复共享" : "⏸ 暂停共享"}
+            </button>
+          )}
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 开始录制"}
           </button>
