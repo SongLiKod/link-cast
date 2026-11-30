@@ -14,6 +14,62 @@ declare global {
 
 const ID_KEY = "linkcast.deviceId";
 const NAME_KEY = "linkcast.deviceName";
+/** 可选：手动指定的信令服务器（host:port 或完整 ws/wss URL） */
+const SIGNAL_KEY = "linkcast.signalUrl";
+/** 可选：手动指定的接收页基址（二维码/链接里用） */
+const RECEIVER_KEY = "linkcast.receiverBase";
+
+export function getSignalOverride(): string {
+  try {
+    return localStorage.getItem(SIGNAL_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setSignalOverride(value: string): void {
+  try {
+    if (value.trim()) localStorage.setItem(SIGNAL_KEY, value.trim());
+    else localStorage.removeItem(SIGNAL_KEY);
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+export function getReceiverOverride(): string {
+  try {
+    return localStorage.getItem(RECEIVER_KEY) ?? "";
+  } catch {
+    return "";
+  }
+}
+
+export function setReceiverOverride(value: string): void {
+  try {
+    if (value.trim()) localStorage.setItem(RECEIVER_KEY, value.trim().replace(/\/+$/, ""));
+    else localStorage.removeItem(RECEIVER_KEY);
+  } catch {
+    /* 隐私模式忽略 */
+  }
+}
+
+/** 把 host:port / 完整 URL 归一化成 ws(s):// 地址 */
+export function normalizeSignalUrl(value: string): string | null {
+  const v = value.trim();
+  if (!v) return null;
+  if (/^wss?:\/\//i.test(v)) return v;
+  const proto = typeof location !== "undefined" && location.protocol === "https:" ? "wss" : "ws";
+  if (/^\d+$/.test(v)) return `${proto}://${wrapHost(location.hostname)}:${v}`;
+  if (/^(\[[0-9a-fA-F:]+\]|[A-Za-z0-9.-]+):\d+$/.test(v)) return `${proto}://${v}`;
+  return null;
+}
+
+/** IPv6 字面量补方括号（本地实现，避免与 signaling.ts 循环依赖） */
+function wrapHost(hostname: string): string {
+  if (!hostname) return hostname;
+  if (hostname.startsWith("[") || !hostname.includes(":")) return hostname;
+  return `[${hostname}]`;
+}
 
 function randomId(): string {
   const rnd = globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`;
@@ -85,6 +141,8 @@ export function navigate(hashPath: string): void {
  *   这样发送端展示的二维码/链接手机可直接打开，而桌面窗口本身仍跑在 localhost 安全上下文里。
  */
 function receiverBaseUrl(): string {
+  const override = getReceiverOverride();
+  if (override) return override.replace(/\/+$/, "");
   const injected = typeof window !== "undefined" ? window.__LINKCAST_RECEIVER_BASE__ : undefined;
   if (injected) return injected.replace(/\/+$/, "");
   return `${location.origin}${location.pathname}`.replace(/\/+$/, "");
@@ -101,6 +159,13 @@ export function joinUrlForCode(code: string): string {
 
 /** 桌面端信令端口不是默认 8787 时，把端口带进接收页 hash，供手机端连接 */
 function signalQuery(prefix: "?" | "&"): string {
+  const custom = getSignalOverride().trim();
+  // 手动指定了服务器：链接里带上完整 host:port，手机端就连同一台
+  if (custom) {
+    const normalized = normalizeSignalUrl(custom);
+    const value = normalized ? normalized.replace(/^wss?:\/\//i, "") : custom;
+    return `${prefix}signal=${encodeURIComponent(value)}`;
+  }
   const port = typeof window !== "undefined" ? window.__LINKCAST_SIGNAL_PORT__ : undefined;
   return port ? `${prefix}signal=${encodeURIComponent(port)}` : "";
 }

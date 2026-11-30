@@ -1522,3 +1522,24 @@ hr.sep {
   pointer-events: none;
   z-index: 3;
 }
+
+/* ---- 高级设置折叠块 ---- */
+.adv-settings {
+  border: 1px solid var(--border-line);
+  border-radius: 10px;
+  padding: 8px 12px;
+  background: color-mix(in srgb, var(--bg-soft) 60%, transparent);
+}
+.adv-settings > summary {
+  cursor: pointer;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+  user-select: none;
+}
+.adv-settings > summary:hover {
+  color: var(--color-primary);
+}
+.adv-settings[open] > summary {
+  margin-bottom: 4px;
+  color: var(--text-primary);
+}
