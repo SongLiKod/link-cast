@@ -12,12 +12,13 @@ import { StreamRecorder, downloadBlob, screenshot, formatBytes, formatDuration }
 import { StatsSampler, type StatsSample } from "../lib/stats";
 import { getDeviceId, getDeviceName, getViewerDeviceId } from "../lib/device";
 import { confirmDialog } from "../lib/confirm";
+import { usePersistedState } from "../lib/persist";
 import { toast } from "../lib/toast";
 import { CastCanvas, type CastFit } from "../components/CastCanvas";
 import { StatsBar } from "../components/StatsBar";
 import { PeerList } from "../components/PeerList";
 import { DiagPanel, type DiagItem } from "../components/DiagPanel";
-import { DanmakuLayer, type DanmakuItem } from "../components/Danmaku";
+import { DanmakuLayer, DANMAKU_COLORS, type DanmakuItem, type DanmakuSpeed } from "../components/Danmaku";
 
 export interface ReceiverRoute {
   path: string;
@@ -61,6 +62,12 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [danmakuOn, setDanmakuOn] = useState(true);
   const [danmakuShow, setDanmakuShow] = useState(true);
   const [danmakuText, setDanmakuText] = useState("");
+  /** 弹幕显示设置（字号/速度/颜色，持久化） */
+  const [dmSize, setDmSize] = usePersistedState("linkcast.dmSize", "18");
+  const [dmSpeedRaw, setDmSpeedRaw] = usePersistedState("linkcast.dmSpeed", "normal");
+  const [dmColor, setDmColor] = usePersistedState("linkcast.dmColor", "#FFFFFF");
+  const [dmSettingsOpen, setDmSettingsOpen] = useState(false);
+  const dmSpeed = (["slow", "normal", "fast"].includes(dmSpeedRaw) ? dmSpeedRaw : "normal") as DanmakuSpeed;
   /** 全屏快捷弹幕输入条 */
   const [dmBarOpen, setDmBarOpen] = useState(false);
   /** 发送端暂停共享（通过 meta 通道通知） */
@@ -591,12 +598,22 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   function sendDanmaku(): void {
     const text = danmakuText.trim();
     if (!text || !danmakuOn) return;
-    signalRef.current?.send("danmaku.send", { text });
+    signalRef.current?.send("danmaku.send", {
+      text,
+      ...(dmColor && dmColor.toUpperCase() !== "#FFFFFF" ? { color: dmColor } : {}),
+    });
     setDanmakuText("");
     if (dmBarOpenRef.current) {
       resetDmIdle();
       dmInputRef.current?.focus();
     }
+  }
+
+  /** 快捷条上循环切换弹幕颜色 */
+  function cycleDanmakuColor(): void {
+    const idx = DANMAKU_COLORS.findIndex((c) => c.value === dmColor);
+    const next = DANMAKU_COLORS[(idx + 1) % DANMAKU_COLORS.length]!;
+    setDmColor(next.value);
   }
 
   // ---- 画中画（PiP）----
@@ -910,7 +927,12 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               />
             }
           />
-          <DanmakuLayer items={danmakuItems} visible={danmakuOn && danmakuShow} />
+          <DanmakuLayer
+            items={danmakuItems}
+            visible={danmakuOn && danmakuShow}
+            fontSize={Number(dmSize) || 18}
+            speed={dmSpeed}
+          />
 
           {pausedBySender && (
             <div className="cast-paused">
@@ -953,6 +975,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               >
                 发送
               </button>
+              <button
+                type="button"
+                className="dm-quick-color"
+                style={{ background: dmColor }}
+                title="切换弹幕颜色"
+                aria-label="切换弹幕颜色"
+                onClick={() => {
+                  cycleDanmakuColor();
+                  resetDmIdle();
+                }}
+              />
               <button
                 type="button"
                 className="dm-quick-close"
@@ -1085,6 +1118,15 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           >
             {!danmakuOn ? "房主已关闭弹幕" : danmakuShow ? "弹幕显示中" : "弹幕已隐藏"}
           </button>
+          <button
+            type="button"
+            className={`btn btn-sm ${dmSettingsOpen ? "btn-primary" : ""}`}
+            title="弹幕字号 / 速度 / 颜色"
+            aria-expanded={dmSettingsOpen}
+            onClick={() => setDmSettingsOpen((v) => !v)}
+          >
+            ⚙ 弹幕设置
+          </button>
           <input
             type="text"
             value={danmakuText}
@@ -1093,12 +1135,69 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             placeholder={danmakuOn ? "发条弹幕，房间里所有人都能看到…" : "弹幕已关闭"}
             disabled={!danmakuOn}
             maxLength={200}
-            style={{ flex: 1 }}
+            style={{ flex: 1, color: dmColor }}
           />
           <button className="btn btn-sm btn-primary" disabled={!danmakuOn || !danmakuText.trim()} onClick={sendDanmaku}>
             发送弹幕
           </button>
         </div>
+
+        {dmSettingsOpen && (
+          <div className="dm-settings">
+            <div className="dm-settings-row">
+              <span className="dm-settings-label">字号</span>
+              {[
+                { v: "14", t: "小" },
+                { v: "18", t: "中" },
+                { v: "22", t: "大" },
+                { v: "28", t: "特大" },
+              ].map((o) => (
+                <button
+                  key={o.v}
+                  type="button"
+                  className={`btn btn-sm ${dmSize === o.v ? "btn-primary" : ""}`}
+                  onClick={() => setDmSize(o.v)}
+                >
+                  {o.t}
+                </button>
+              ))}
+            </div>
+            <div className="dm-settings-row">
+              <span className="dm-settings-label">速度</span>
+              {[
+                { v: "slow", t: "慢" },
+                { v: "normal", t: "正常" },
+                { v: "fast", t: "快" },
+              ].map((o) => (
+                <button
+                  key={o.v}
+                  type="button"
+                  className={`btn btn-sm ${dmSpeed === o.v ? "btn-primary" : ""}`}
+                  onClick={() => setDmSpeedRaw(o.v)}
+                >
+                  {o.t}
+                </button>
+              ))}
+            </div>
+            <div className="dm-settings-row">
+              <span className="dm-settings-label">颜色</span>
+              {DANMAKU_COLORS.map((c) => (
+                <button
+                  key={c.value}
+                  type="button"
+                  className={`dm-color-dot ${dmColor === c.value ? "active" : ""}`}
+                  style={{ background: c.value }}
+                  title={c.label}
+                  aria-label={`弹幕颜色 ${c.label}`}
+                  onClick={() => setDmColor(c.value)}
+                />
+              ))}
+              <span className="caption" style={{ marginLeft: 4 }}>
+                颜色会跟着弹幕发给所有人
+              </span>
+            </div>
+          </div>
+        )}
 
         <hr className="sep" />
         <div className="row">

@@ -1543,3 +1543,56 @@ hr.sep {
   margin-bottom: 4px;
   color: var(--text-primary);
 }
+
+/* ---- 弹幕设置面板 ---- */
+.dm-settings {
+  margin-top: 8px;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: color-mix(in srgb, var(--bg-soft) 75%, transparent);
+  border: 1px solid color-mix(in srgb, var(--border-line) 70%, transparent);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.dm-settings-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+.dm-settings-label {
+  width: 34px;
+  flex: none;
+  font-size: var(--fs-caption);
+  color: var(--text-secondary);
+}
+.dm-color-dot {
+  width: 24px;
+  height: 24px;
+  border-radius: 50%;
+  border: 2px solid transparent;
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--border-strong) 70%, transparent);
+  cursor: pointer;
+  padding: 0;
+  transition: transform 0.12s ease, border-color 0.12s ease;
+}
+.dm-color-dot:hover {
+  transform: scale(1.12);
+}
+.dm-color-dot.active {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px color-mix(in srgb, var(--color-primary) 35%, transparent);
+}
+.dm-quick-color {
+  width: 32px;
+  height: 32px;
+  flex: none;
+  border-radius: 50%;
+  border: 2px solid rgba(255, 255, 255, 0.65);
+  cursor: pointer;
+  padding: 0;
+}
+.dm-quick-color:hover {
+  filter: brightness(1.1);
+}

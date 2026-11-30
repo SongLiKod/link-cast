@@ -77,7 +77,7 @@ export type CtrlResp = { to: string; scope: "input" | "clipboard" | "file" };
 /** 房主开关弹幕 */
 export type DanmakuSetReq = { enabled: boolean };
 /** 房间内发送一条弹幕（所有人可见） */
-export type DanmakuSendReq = { text: string };
+export type DanmakuSendReq = { text: string; color?: string };
 
 export const DANMAKU_MAX_LEN = 200;
 
@@ -121,6 +121,8 @@ export type DanmakuNewMsg = {
   from: string;
   deviceName: string;
   text: string;
+  /** 发送者选的颜色（#RRGGBB），缺省为白色 */
+  color?: string;
   ts: number;
 };
 

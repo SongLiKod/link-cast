@@ -633,11 +633,15 @@ export function createAppServer(config: ServerConfig): AppServer {
       .trim()
       .slice(0, DANMAKU_MAX_LEN);
     if (!text) return;
+    // 可选颜色：#RRGGBB，非法值忽略
+    const rawColor = typeof payload?.color === "string" ? payload.color.trim() : "";
+    const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toUpperCase() : undefined;
     broadcastRoom(room, "danmaku.new", {
       id: genId("dm"),
       from: conn.deviceId,
       deviceName: conn.peer.deviceName,
       text,
+      ...(color ? { color } : {}),
       ts: Date.now(),
     });
   }
