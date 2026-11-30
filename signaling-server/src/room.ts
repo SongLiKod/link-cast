@@ -15,6 +15,10 @@ export interface ClientConn {
   /** approval 模式下待审批 */
   pending: boolean;
   lastBeatAt: number;
+  /** 建立连接时间（用于清理"连上却一言不发"的扫描/探测连接） */
+  connectedAt?: number;
+  /** 是否收到过任何信令消息 */
+  sawMessage?: boolean;
   lastStats?: StatsReport;
   /** 房主身份（创建者） */
   isOwner: boolean;

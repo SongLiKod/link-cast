@@ -12,8 +12,12 @@ export const ROOM_DEFAULT_TTL_MS = 2 * 60 * 60 * 1000;
 export const ROOM_DEFAULT_MAX_PEERS = 4;
 /** 心跳间隔（§6.5） */
 export const HEARTBEAT_INTERVAL_MS = 10_000;
-/** 心跳超时判离线 */
-export const HEARTBEAT_TIMEOUT_MS = 25_000;
+/**
+ * 心跳超时：浏览器后台标签页会把定时器节流到约 1 次/分钟，
+ * 25s 会导致"切到后台/最小化就被判定掉线、房间被回收"。
+ * 放宽到 90s，既能容忍后台节流，也能在真正断线后 1 分半内清理。
+ */
+export const HEARTBEAT_TIMEOUT_MS = 90_000;
 /** 点击类输入消息的最大容忍序号回退（防重放） */
 export const CONTROL_MAX_SEQ_GAP = 512;
 

@@ -186,7 +186,9 @@ export function createAppServer(config: ServerConfig): AppServer {
   }
 
   function sendError(conn: ClientConn, code: number, message: string, retryable = false): void {
-    log.warn(`error ${code} -> ${conn.deviceId}: ${message}`);
+    // 未识别的连接（扫描器/探测）只记 debug，避免刷屏
+    if (conn.deviceId.startsWith("anon_")) log.debug(`error ${code} -> ${conn.remoteAddr ?? "?"}: ${message}`);
+    else log.warn(`error ${code} -> ${conn.deviceId}: ${message}`);
     send(conn, "error", { code, message, retryable });
   }
 
@@ -248,6 +250,23 @@ export function createAppServer(config: ServerConfig): AppServer {
     }
     let room: Room;
     try {
+      // 自定义房间号：若同名房间已经没有存活连接（进程重启/客户端异常退出留下的僵尸房），
+      // 或者就是这个设备自己上次没退干净的房间，直接回收，避免一直报「房间号已被占用」。
+      const desiredCode = typeof payload.roomCode === "string" ? payload.roomCode.trim() : "";
+      if (/^\d{6}$/.test(desiredCode)) {
+        const existing = rooms.byCode(desiredCode);
+        if (existing) {
+          const hasOtherLivePeer = existing.peersList.some((p) => {
+            if (p.deviceId === conn.deviceId) return false;
+            const live = connByDevice.get(p.deviceId);
+            return live === p && live.ws.readyState === 1; // 1 = WebSocket.OPEN
+          });
+          if (!hasOtherLivePeer) {
+            rooms.delete(existing.roomId);
+            log.info(`room ${existing.roomCode} reclaimed by ${conn.deviceId} (no other live peers)`);
+          }
+        }
+      }
       room = rooms.create(conn, {
         mode: payload.mode,
         password: typeof payload.password === "string" ? payload.password : undefined,
@@ -468,7 +487,7 @@ export function createAppServer(config: ServerConfig): AppServer {
         if (candidate !== payload.candidate) {
           log.info(`resolved mDNS candidate for ${target.deviceId}: ${candidate.split(" ")[4]}`);
         } else {
-          log.warn(`mDNS candidate unresolved for ${target.deviceId}: ${payload.candidate.split(" ")[4]}`);
+          log.debug(`mDNS candidate unresolved for ${target.deviceId}: ${payload.candidate.split(" ")[4]}`);
         }
         send(target, type, { ...payload, candidate, from: conn.deviceId });
       });
@@ -566,6 +585,8 @@ export function createAppServer(config: ServerConfig): AppServer {
       peer: undefined as unknown as Peer,
       pending: false,
       lastBeatAt: Date.now(),
+      connectedAt: Date.now(),
+      sawMessage: false,
       isOwner: false,
       remoteAddr: req.socket.remoteAddress ?? undefined,
     };
@@ -573,6 +594,7 @@ export function createAppServer(config: ServerConfig): AppServer {
     log.debug(`ws connected from ${req.socket.remoteAddress}`);
 
     ws.on("message", (data, isBinary) => {
+      conn.sawMessage = true;
       if (isBinary) {
         sendError(conn, ErrorCode.INVALID_MESSAGE, "仅接受文本信令");
         return;
@@ -672,8 +694,18 @@ export function createAppServer(config: ServerConfig): AppServer {
   const timer = setInterval(() => {
     const now = Date.now();
     for (const conn of connBySocket.values()) {
+      const anonymous = conn.deviceId.startsWith("anon_");
+      // 连上但从未发过消息（端口扫描/探测）：20 秒后静默断开，不记 warn
+      if (!conn.sawMessage && conn.connectedAt && now - conn.connectedAt > 20_000) {
+        connBySocket.delete(conn.ws);
+        if (connByDevice.get(conn.deviceId) === conn) connByDevice.delete(conn.deviceId);
+        log.debug(`drop idle connection from ${conn.remoteAddr ?? "?"}`);
+        conn.ws.close(4007, "idle connection");
+        continue;
+      }
       if (now - conn.lastBeatAt > HEARTBEAT_TIMEOUT_MS) {
-        log.warn(`heartbeat timeout: ${conn.deviceId}`);
+        if (anonymous) log.debug(`heartbeat timeout (unidentified) from ${conn.remoteAddr ?? "?"}`);
+        else log.warn(`heartbeat timeout: ${conn.deviceId}`);
         leaveRoom(conn, "heartbeat_timeout");
         connBySocket.delete(conn.ws);
         if (connByDevice.get(conn.deviceId) === conn) connByDevice.delete(conn.deviceId);

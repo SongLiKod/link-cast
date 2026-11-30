@@ -174,17 +174,30 @@ export class SignalingClient {
     this.heartbeat = setInterval(() => {
       if (!this.ws || this.ws.readyState !== WebSocket.OPEN) return;
       if (Date.now() - this.lastPongAt > HEARTBEAT_TIMEOUT_MS) {
-        // 服务端无响应：强制重建连接
+        // 服务端长时间无响应：强制重建连接
         this.ws.close(4000, "heartbeat timeout");
         return;
       }
       this.rawSend("ping", { t: Date.now() });
     }, HEARTBEAT_INTERVAL_MS);
+    // 后台标签页的定时器会被浏览器节流到约 1 次/分钟，
+    // 回到前台时立刻补一次心跳，避免被判超时。
+    if (typeof document !== "undefined") {
+      document.addEventListener("visibilitychange", this.pingIfVisible);
+    }
   }
+
+  private pingIfVisible = (): void => {
+    if (typeof document === "undefined" || document.visibilityState !== "visible") return;
+    if (this.ws && this.ws.readyState === WebSocket.OPEN) this.rawSend("ping", { t: Date.now() });
+  };
 
   private stopHeartbeat(): void {
     if (this.heartbeat) clearInterval(this.heartbeat);
     this.heartbeat = null;
+    if (typeof document !== "undefined") {
+      document.removeEventListener("visibilitychange", this.pingIfVisible);
+    }
   }
 
   private rawSend(type: string, payload: unknown): void {
