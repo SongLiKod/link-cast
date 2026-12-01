@@ -590,6 +590,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }, []);
 
   function showControls(): void {
+    // 直接改一次 DOM：即使 React 状态更新因热更新/旧组件实例失效，
+    // 移动鼠标也能立刻把按钮和状态条显示出来（CSS :hover 还有一层兜底）。
+    const stage = stageRef.current;
+    if (stage) {
+      stage.classList.remove("controls-hidden");
+      stage.querySelector<HTMLElement>(".stage-actions")?.classList.remove("is-hidden");
+    }
     setControlsVisible(true);
     if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
     hideControlsTimerRef.current = null;
@@ -1202,6 +1209,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           </button>
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 录制"}
+          </button>
+          <button
+            className="btn btn-sm"
+            title="如果页面没有更新（热更新失效/旧缓存），点这里强制重新加载"
+            onClick={() => window.location.reload()}
+          >
+            ⟳ 刷新页面
           </button>
           <button className={`btn btn-sm ${fsUi ? "btn-primary" : ""}`} onClick={() => void toggleFullscreen()}>
             {fsUi ? "✕ 退出全屏" : "⛶ 全屏"}

@@ -759,6 +759,21 @@ hr.sep {
   opacity: 0;
   pointer-events: none;
 }
+/* 全屏时只要鼠标在画面上，控制条/状态就一定显示。
+   这是纯 CSS 兜底：即使 React 状态/事件回调因为热更新、旧缓存等原因失效，
+   移动鼠标到画面上也能看到按钮（不依赖任何 JS）。 */
+.viewer-stage:fullscreen:hover .stage-actions,
+.viewer-stage.controls-hidden:hover .stage-actions {
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+.viewer-stage:fullscreen:hover .cast-overlay,
+.viewer-stage.controls-hidden:hover .cast-overlay {
+  opacity: 1 !important;
+}
+.viewer-stage.controls-hidden:hover {
+  cursor: default !important;
+}
 /* 全屏无操作时连鼠标指针一起隐藏，移动鼠标即恢复按钮与指针 */
 .viewer-stage.controls-hidden {
   cursor: none;
