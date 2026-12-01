@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-01-9";
+const WEB_BUILD = "web-2026-12-01-10";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -69,7 +69,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [latencyEstimated, setLatencyEstimated] = useState(false);
   /** 最近一次收到发送端 latency.sample 的时间（超过 5s 就用估算值） */
   const lastMetaAtRef = useRef(0);
-  const [fit, setFit] = useState<CastFit>("fit");
+  const [fitRaw, setFitRaw] = usePersistedState("linkcast.fit", "fit");
+  const fit: CastFit = fitRaw === "fill" || fitRaw === "raw" ? fitRaw : "fit";
+  const setFit = (v: CastFit) => setFitRaw(v);
   const [muted, setMuted] = useState(true);
   const [rec, setRec] = useState({ recording: false, elapsed: 0, bytes: 0 });
   const [ctrlRequested, setCtrlRequested] = useState(false);
@@ -1446,6 +1448,21 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                   }}
                 >
                   +
+                </button>
+                <button
+                  className={`stage-btn zoom-pct ${fit !== "fit" ? "active" : ""}`}
+                  title={
+                    fit === "fill"
+                      ? "当前：铺满（裁掉边缘，无黑边）· 点切换回等比"
+                      : "当前：等比（完整画面，可能有黑边）· 点切换为铺满"
+                  }
+                  aria-label={fit === "fill" ? "切换为等比" : "切换为铺满"}
+                  onClick={() => {
+                    setFit(fit === "fill" ? "fit" : "fill");
+                    showControls();
+                  }}
+                >
+                  {fit === "fill" ? "铺满" : fit === "raw" ? "原始" : "等比"}
                 </button>
                 <button
                   className={`stage-btn ${dmBarOpen ? "active" : ""}`}
