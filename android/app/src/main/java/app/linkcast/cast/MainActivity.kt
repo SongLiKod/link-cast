@@ -378,6 +378,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         val codec = when (prefs.getString("castCodec", "auto")) {
             "h264" -> "H.264"
             "vp8" -> "VP8"
+            "vp9" -> "VP9"
+            "av1" -> "AV1"
             else -> "自动编码"
         }
         val transport = if (prefs.getString("castTransport", "auto") == "relay") "仅中继" else "自动直连"

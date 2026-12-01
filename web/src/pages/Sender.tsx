@@ -15,7 +15,7 @@ import {
   type RoomSummary,
 } from "@linkcast/protocol";
 import { SignalingClient, type SignalStatus } from "../lib/signaling";
-import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSession";
+import { PeerSession, defaultIceServers, turnIceServers, isCodecSupported } from "../lib/peerSession";
 import type { DegradationMode, VideoCodecPreference } from "../lib/peerSession";
 import { ControlInbox, applyControlFrame } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
@@ -661,12 +661,20 @@ export function SenderPage() {
 
   function applyCodec(value: VideoCodecPreference): void {
     setCodecPref(value);
+    const supported = isCodecSupported(value);
+    if (!supported) {
+      toast(
+        `当前浏览器/系统不支持 ${value.toUpperCase()} 编码，将自动回退到默认编码（通常是 VP8）`,
+        "warning",
+        6000,
+      );
+    }
     if (linksRef.current.size > 0) {
       // 编解码只能在 offer 前确定，改动后重建会话
       rebuildAllSessions();
       toast(`编码偏好已设为 ${value.toUpperCase()}，正在重建连接`, "info");
     } else {
-      toast(`编码偏好已设为 ${value.toUpperCase()}`, "success");
+      toast(`编码偏好已设为 ${value.toUpperCase()}${supported ? "" : "（不支持，将回退）"}`, "success");
     }
   }
 
@@ -1045,10 +1053,10 @@ export function SenderPage() {
             <label className="field">
               视频编码（改动会重建连接）
               <select value={codecPref} onChange={(e) => applyCodec(e.target.value as VideoCodecPreference)}>
-                <option value="auto">自动（浏览器择优）</option>
-                <option value="h264">H.264（兼容最好）</option>
+                <option value="auto">自动（优先 H.264，硬件编码）</option>
+                <option value="h264">H.264（兼容最好、硬件编码）</option>
                 <option value="vp8">VP8（最稳的软件编码）</option>
-                <option value="vp9">VP9（高压缩比）</option>
+                <option value="vp9">VP9（高压缩比，需双方支持）</option>
                 <option value="av1">AV1（最新，解码要求高）</option>
               </select>
             </label>
@@ -1080,7 +1088,11 @@ export function SenderPage() {
             </div>
             <div className="caption">
               当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}
-              {codecPref === "auto" ? "自动" : codecPref.toUpperCase()} · 权益 {entitlement.plan}
+              {outStats.codec ? outStats.codec.toUpperCase() : codecPref === "auto" ? "自动" : codecPref.toUpperCase()}
+              {outStats.codec && codecPref !== "auto" && outStats.codec.toLowerCase() !== codecPref
+                ? `（所选 ${codecPref.toUpperCase()} 不受支持，已回退）`
+                : ""}{" "}
+              · 权益 {entitlement.plan}
             </div>
             <label className="field">
               发送文件给观看端

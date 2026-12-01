@@ -25,6 +25,41 @@ export interface PeerSessionOptions {
 export type VideoCodecPreference = "auto" | "h264" | "vp8" | "vp9" | "av1";
 export type DegradationMode = "auto" | "maintain-framerate" | "maintain-resolution" | "balanced";
 
+/** 当前浏览器/系统能否编码指定视频编码（用于界面提示，避免「选了却不生效」） */
+export function isCodecSupported(pref: VideoCodecPreference): boolean {
+  if (pref === "auto") return true;
+  if (typeof RTCRtpSender === "undefined") return false;
+  const caps = RTCRtpSender.getCapabilities("video");
+  if (!caps) return false;
+  return caps.codecs.some((c) => c.mimeType.toLowerCase().includes(pref.toLowerCase()));
+}
+
+/** 解析 SDP 里 offer 实际发出的视频编码（payload type → 编码名），便于排查编码选择是否生效 */
+export function videoCodecsInSdp(sdp: string): string[] {
+  const rtpmap = new Map<string, string>();
+  const payloads: string[] = [];
+  let inVideo = false;
+  for (const raw of sdp.split(/\r?\n/)) {
+    const line = raw.trim();
+    if (line.startsWith("m=")) {
+      inVideo = line.startsWith("m=video");
+      if (inVideo) {
+        payloads.length = 0;
+        const rest = line.replace(/^m=video\s+\d+\s+\S+\s+/, "");
+        payloads.push(...rest.split(/\s+/).filter(Boolean));
+      }
+      continue;
+    }
+    if (!inVideo) continue;
+    if (line.startsWith("a=rtpmap:")) {
+      const body = line.slice("a=rtpmap:".length);
+      const [pt, enc] = body.split(" ");
+      if (pt && enc) rtpmap.set(pt, enc.split("/")[0] ?? enc);
+    }
+  }
+  return payloads.map((pt) => (rtpmap.has(pt) ? `${pt}=${rtpmap.get(pt)}` : pt));
+}
+
 /** 数据通道标签（§6.6） */
 export const CH_CTRL = "ctrl";
 export const CH_FILE = "file";
@@ -69,20 +104,59 @@ export class PeerSession {
     }
   }
 
-  /** 限制 offer 里的视频编解码（必须在 createOffer 之前调用） */
+  /**
+   * 把所选视频编码排到 offer 最前面（不是删掉其它编码）。
+   *
+   * 为什么重排而不是只保留：
+   * - 只保留 H.264 会连 RTX（丢包重传）一起删掉，弱网更卡；
+   * - 保留完整列表可对端不支持时自动回退；
+   * - 排第一时对端优先选它（实测 Chrome：H.264 排第一 → 协商 H.264）。
+   *
+   * auto 也优先 H.264（硬件编码、同码率比 VP8 清晰），没有 H.264 时自然回落 VP8。
+   */
   applyCodecPreference(pref?: VideoCodecPreference): void {
-    if (!pref || pref === "auto") return;
-    const caps = typeof RTCRtpSender !== "undefined" ? RTCRtpSender.getCapabilities("video") : null;
+    const want = !pref || pref === "auto" ? "h264" : pref;
+    if (typeof RTCRtpSender === "undefined") return;
+    const caps = RTCRtpSender.getCapabilities("video");
     if (!caps) return;
-    const wanted = caps.codecs.filter((c) => c.mimeType.toLowerCase().includes(pref.toLowerCase()));
-    if (wanted.length === 0) return;
+    const matches = (c: RTCRtpCodec) => c.mimeType.toLowerCase().includes(want.toLowerCase());
+    const selected = caps.codecs.filter(matches);
+    if (selected.length === 0) {
+      // 浏览器/系统没有这个编码器（例如没有 H.264 的 Chromium 构建）：明确提示，不要静默回退
+      console.warn(`[codec] 当前浏览器不支持 ${want.toUpperCase()} 编码，将使用默认编码（通常是 VP8）`);
+      return;
+    }
+    // 所选编码在前，其余（含 RTX/重传、VP8 兜底等）保持原顺序，避免丢包时无法重传
+    const ordered = [...selected, ...caps.codecs.filter((c) => !matches(c))];
+    let applied = 0;
     for (const t of this.pc.getTransceivers()) {
       if (t.sender.track?.kind !== "video") continue;
       try {
-        t.setCodecPreferences(wanted);
-      } catch {
-        /* 老浏览器不支持则忽略 */
+        t.setCodecPreferences(ordered);
+        applied++;
+      } catch (e) {
+        console.warn("[codec] setCodecPreferences 失败", e);
       }
+    }
+    console.info(`[codec] 已优先 ${want.toUpperCase()}（应用到 ${applied} 条视频通道）`);
+  }
+
+  /** 读取当前实际协商到的视频编码（用于界面显示/排查） */
+  async negotiatedVideoCodec(): Promise<string> {
+    try {
+      const report = await this.pc.getStats();
+      const mime = new Map<string, string>();
+      let codecId = "";
+      report.forEach((s) => {
+        if (s.type === "codec") mime.set(s.id, String((s as unknown as { mimeType?: string }).mimeType ?? ""));
+        if (s.type === "outbound-rtp" && (s as unknown as { kind?: string }).kind === "video") {
+          codecId = String((s as unknown as { codecId?: string }).codecId ?? "");
+        }
+      });
+      const m = mime.get(codecId) ?? "";
+      return m.includes("/") ? (m.split("/")[1] ?? "") : "";
+    } catch {
+      return "";
     }
   }
 
@@ -121,6 +195,11 @@ export class PeerSession {
     if (this.closed) return;
     const offer = await this.pc.createOffer();
     await this.pc.setLocalDescription(offer);
+    try {
+      console.info(`[codec] offer 视频编码：${videoCodecsInSdp(this.pc.localDescription?.sdp ?? "").join(" ")}`);
+    } catch {
+      /* 忽略日志失败 */
+    }
     this.opts.onLocalDescription(this.pc.localDescription!.toJSON());
   }
 

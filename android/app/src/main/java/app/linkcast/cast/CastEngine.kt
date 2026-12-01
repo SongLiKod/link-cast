@@ -349,6 +349,7 @@ object CastEngine {
         lastLimitReason = ""
         lastNetInfo = ""
         lastRemoteLost = 0L
+        lastCodecName = ""
         roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
         roomPassword = password
         danmakuEnabled = true
@@ -496,6 +497,7 @@ object CastEngine {
         lastLimitReason = ""
         lastNetInfo = ""
         lastRemoteLost = 0L
+        lastCodecName = ""
         stopRecording()
         main.removeCallbacks(tickRunnable)
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
@@ -708,6 +710,15 @@ object CastEngine {
             builder.setAudioDeviceModule(SystemAudioCapture.createDeviceModule(ctx))
         }
         factory = builder.createPeerConnectionFactory()
+        // 记录本机真正支持的编码器，方便判断"选了 H.264 却还是 VP8"是不是设备不支持
+        runCatching {
+            val names = factory
+                ?.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
+                ?.codecs
+                ?.mapNotNull { codecNameOf(it).takeIf { n -> n.isNotBlank() } }
+                ?.distinct()
+            if (!names.isNullOrEmpty()) log("本机可用视频编码：${names.joinToString(" / ")}")
+        }
         if (wantSystemAudio) {
             audioSource = factory!!.createAudioSource(MediaConstraints())
             audioTrack = factory!!.createAudioTrack("audio", audioSource)
@@ -1060,6 +1071,7 @@ object CastEngine {
             override fun onCreateSuccess(desc: SessionDescription) {
                 pc.setLocalDescription(object : SdpObserver {
                     override fun onSetSuccess() {
+                        logOfferedVideoCodecs(pc.localDescription?.description ?: "")
                         signaling?.send(
                             "rtc.offer",
                             JSONObject().put("to", peerId).put("sdp", pc.localDescription.description),
@@ -1123,30 +1135,94 @@ object CastEngine {
         }
     }
 
-    /** 按设置把 offer 的编解码限制为 H.264 / VP8（不设置则保持自动） */
+    /** 编码能力里的编解码名（libwebrtc 的 name 有时为空，用 mimeType 兜底） */
+    private fun codecNameOf(c: org.webrtc.RtpCapabilities.CodecCapability?): String {
+        if (c == null) return ""
+        val n = c.name
+        if (!n.isNullOrBlank()) return n
+        return (c.mimeType ?: "").substringAfter("/", "")
+    }
+
+    private fun codecMatches(c: org.webrtc.RtpCapabilities.CodecCapability, want: String): Boolean {
+        if (codecNameOf(c).equals(want, ignoreCase = true)) return true
+        return (c.mimeType ?: "").endsWith("/$want", ignoreCase = true)
+    }
+
+    /**
+     * 把所选视频编码排到 offer 最前面（不是删掉其它编码）。
+     *
+     * 为什么是"重排"而不是"只保留"：
+     * - 只保留 H.264 会把 RTX（丢包重传）一起删掉，弱网时卡顿更明显；
+     * - 保留完整列表，对端不支持时还能自动回退，不会直接失败；
+     * - 排在最前面时，浏览器/对端会优先选它（已实测 Chrome：H.264 排第一 → 协商 H.264）。
+     *
+     * auto 也优先 H.264（硬件编码、同码率比 VP8 清晰）；本机没有 H.264 编码器时自然回落 VP8。
+     */
     private fun applyCodecPreference(pc: PeerConnection) {
         val ctx = appCtx ?: return
         val want = when (prefs(ctx).getString("castCodec", "auto")) {
-            "h264" -> "H264"
+            "h264", "auto" -> "H264"
             "vp8" -> "VP8"
             "vp9" -> "VP9"
             "av1" -> "AV1"
-            else -> return
+            else -> "H264"
         }
         val caps = runCatching {
             factory?.getRtpSenderCapabilities(org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO)
-        }.getOrNull() ?: return
-        val filtered = (caps.codecs ?: emptyList()).filter { (it.name ?: "").equals(want, ignoreCase = true) }
-        if (filtered.isEmpty()) {
-            log("本机不支持指定编码 $want，继续自动选择")
+        }.getOrNull()
+        if (caps == null) {
+            log("读取本机编码能力失败，${want} 设置未生效（继续系统默认选择）")
             return
         }
+        val all = caps.codecs ?: emptyList()
+        val available = all.map { codecNameOf(it) }.filter { it.isNotBlank() }.distinct()
+        val selected = all.filter { codecMatches(it, want) }
+        if (selected.isEmpty()) {
+            log("本机编码器不支持 $want（可用：${available.joinToString("/")}），已回退系统默认")
+            return
+        }
+        // 所选编码放最前，其余保持原顺序 —— 既优先所选，又保留 RTX/重传与回退能力
+        val rest = all.filter { !codecMatches(it, want) }
+        val ordered = selected + rest
+        var applied = 0
         for (t in pc.getTransceivers()) {
             if (t.isStopped) continue
-            if (t.mediaType != org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO) continue
-            runCatching { t.setCodecPreferences(filtered) }
+            val isVideo = t.mediaType == org.webrtc.MediaStreamTrack.MediaType.MEDIA_TYPE_VIDEO ||
+                runCatching { t.sender?.track()?.kind() == "video" }.getOrDefault(false)
+            if (!isVideo) continue
+            val r = runCatching { t.setCodecPreferences(ordered) }
+            if (r.isSuccess) applied++ else log("设置编码偏好失败：${r.exceptionOrNull()?.message}")
         }
-        log("已指定视频编码 $want")
+        if (applied == 0) log("没有可应用编码偏好的视频通道，$want 设置未生效")
+        else log("已优先使用视频编码 $want（应用到 $applied 条视频通道；重新投屏后生效）")
+    }
+
+    /** 从本地 offer SDP 里解析实际发出的视频编码（payload type → 编码名），用于定位编码选择是否真的生效 */
+    private fun logOfferedVideoCodecs(sdp: String) {
+        val rtpmap = mutableMapOf<String, String>()
+        var inVideo = false
+        val payloads = mutableListOf<String>()
+        for (raw in sdp.split("\r\n", "\n")) {
+            val line = raw.trim()
+            if (line.startsWith("m=")) {
+                inVideo = line.startsWith("m=video")
+                if (inVideo) {
+                    payloads.clear()
+                    payloads += line.substringAfter("RTP/AVP ").substringAfter("RTP/SAVPF ").trim().split(" ").filter { it.isNotBlank() }
+                }
+                continue
+            }
+            if (!inVideo) continue
+            if (line.startsWith("a=rtpmap:")) {
+                val body = line.removePrefix("a=rtpmap:")
+                val pt = body.substringBefore(" ")
+                val enc = body.substringAfter(" ").substringBefore("/")
+                rtpmap[pt] = enc
+            }
+        }
+        if (payloads.isEmpty()) return
+        val names = payloads.mapNotNull { pt -> rtpmap[pt]?.let { "$pt=$it" } }
+        if (names.isNotEmpty()) log("offer 视频编码：${names.joinToString(" ")}")
     }
 
     /** answer 就绪后补投此前缓存的远端候选 */
@@ -1264,6 +1340,8 @@ object CastEngine {
     private var lastNetInfo = ""
     private var lastNetLogAt = 0L
     private var lastRemoteLost = 0L
+    /** 上一次实际协商到的视频编码，变化时打日志（用来确认 H.264 是否真的生效） */
+    private var lastCodecName = ""
 
     /** 编码输出尺寸/目标码率变化时写日志，便于判断"糊"是分辨率掉了还是码率不够 */
     private var lastEncInfo = ""
@@ -1401,6 +1479,10 @@ object CastEngine {
             maybeLogEncodeInfo(encW, encH, targetBps)
             maybeLogNetwork(nackCount, pliCount, remoteLost, remoteJitter)
             val codecName = (codecMap[codecId] ?: "").substringAfter("/")
+            if (codecName.isNotEmpty() && codecName != lastCodecName) {
+                lastCodecName = codecName
+                log("实际协商视频编码：${codecName.uppercase()}（设置里选的编码若与这里不同，说明本机/对端不支持所选编码）")
+            }
             val now = System.currentTimeMillis()
             val prev = lastBytes[peerId]
             var kbps = 0
