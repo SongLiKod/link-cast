@@ -466,12 +466,31 @@ object CastEngine {
         reconnectSignaling("网络变化")
     }
 
-    /** 手动刷新连接（发送端界面按钮）：重建信令与全部 PeerConnection，屏幕采集不中断 */
+    /** 手动刷新连接（发送端界面按钮）：重建全部 PeerConnection；信令正常时保持连接 */
     @Synchronized
     fun refreshConnection() {
         if (!running) return
-        log("手动刷新连接：重建信令与全部会话（采集继续）")
-        reconnectSignaling("手动刷新")
+        main.post {
+            if (!running) return@post
+            val sig = signaling
+            if (sig != null && sig.isConnected) {
+                // 保持信令：只重建 PeerConnection。断开信令会让服务端把空房间回收，
+                // 重连时就会报「二维码已失效」。
+                val ids = viewers.keys.toList()
+                for ((_, pc) in pcs) runCatching { pc.close() }
+                pcs.clear()
+                senders.clear()
+                channels.clear()
+                lastBytes.clear()
+                pendingIce.clear()
+                joinedOnce = true
+                log("手动刷新：已重建 ${ids.size} 路观看会话（信令保持连接）")
+                for (id in ids) createPcAndOffer(id)
+            } else {
+                log("手动刷新：信令未连接，正在重连…")
+                reconnectSignaling("手动刷新")
+            }
+        }
     }
 
     private fun reconnectSignaling(reason: String) {

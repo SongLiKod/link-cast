@@ -3,6 +3,9 @@
  * 职责：房间管理、设备匹配、SDP/ICE 转发、控制权转发、中继凭证签发、心跳与限流。
  * 约束：不承载媒体、不落媒体内容（§3.1 服务层规则）。
  */
+
+/** 最后一个成员意外断线后保留房间的时间，便于客户端立即重连并重新入房 */
+const RECONNECT_GRACE_MS = 30_000;
 import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
 import { promises as dnsPromise } from "node:dns";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
@@ -317,8 +320,15 @@ export function createAppServer(config: ServerConfig): AppServer {
     room.leave(conn.deviceId);
     pushPeerLeft(room, conn.deviceId, reason);
     if (room.empty) {
-      rooms.delete(room.roomId);
-      log.info(`room ${room.roomCode} closed (empty)`);
+      // 断线/心跳超时不要立刻删房间：客户端可能马上用 qrToken 重连回来
+      // （「刷新连接」、Wi-Fi 切换、页面短暂切后台都会触发），立刻删除会让重连报「二维码已失效」。
+      if (reason === "disconnect" || reason === "heartbeat_timeout") {
+        room.expiresAt = Math.min(room.expiresAt, Date.now() + RECONNECT_GRACE_MS);
+        log.info(`room ${room.roomCode} empty, keep ${RECONNECT_GRACE_MS}ms for reconnect`);
+      } else {
+        rooms.delete(room.roomId);
+        log.info(`room ${room.roomCode} closed (empty)`);
+      }
     }
   }
 

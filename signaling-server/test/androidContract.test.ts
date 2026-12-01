@@ -195,7 +195,7 @@ test("Android 发送端：room.create → 房间码 → 观看端加入 → RTC/
   receiver.close();
 });
 
-test("Android 断线重入：房间被回收时 qrToken 入房返回 4001（触发端侧重建房）", async (t) => {
+test("Android 断线重入：短时间重连保留房间；二维码确实失效时才返回 4001", async (t) => {
   const server: AppServer = createAppServer({ ...config, host: "127.0.0.1" });
   const port = await server.listen(0, "127.0.0.1");
   t.after(async () => {
@@ -207,18 +207,29 @@ test("Android 断线重入：房间被回收时 qrToken 入房返回 4001（触�
   const state = await sender.waitFor("room.state");
   const room = state.payload.room as RoomSummary;
 
-  // 信令断开且房间内无其他成员 → 房间被回收
+  // 信令断开但仍在重连宽限期内（30s）：「刷新连接」/网络切换后应能直接用 qrToken 回到原房间，
+  // 而不是报「二维码已失效」。这是之前的真实缺陷。
   sender.close();
   await new Promise((r) => setTimeout(r, 150));
 
   const rejoined = await Client.connect(port);
   rejoined.send("room.join", { kind: "qr", qrToken: room.qrToken, device: androidDevice() });
-  const err = await rejoined.waitFor("error");
-  assert.equal(err.payload.code, 4001, "空房间被回收后 qrToken 入房应报 4001，端侧据此重建房间");
-
-  // 端侧收到 4001 后回退到 room.create，应能拿到新房间码
-  rejoined.send("room.create", { mode: "open", device: androidDevice() });
-  const next = await rejoined.waitFor("room.state");
-  assert.notEqual((next.payload.room as RoomSummary).roomCode, room.roomCode);
+  const reopened = await rejoined.waitFor("room.state");
+  assert.equal(
+    (reopened.payload.room as RoomSummary).roomCode,
+    room.roomCode,
+    "宽限期内重连应回到同一个房间",
+  );
   rejoined.close();
+
+  // 真正的失效二维码（房间从不存在）：端侧应收到 4001 并回退到 room.create
+  const missing = await Client.connect(port);
+  missing.send("room.join", { kind: "qr", qrToken: "rm_missing00000000.badtoken", device: androidDevice() });
+  const err = await missing.waitFor("error");
+  assert.equal(err.payload.code, 4001, "无效 qrToken 入房应报 4001，端侧据此重建房间");
+
+  missing.send("room.create", { mode: "open", device: androidDevice() });
+  const next = await missing.waitFor("room.state");
+  assert.ok((next.payload.room as RoomSummary).roomCode);
+  missing.close();
 });

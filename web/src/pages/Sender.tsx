@@ -605,15 +605,20 @@ export function SenderPage() {
     toast("已恢复为自动检测", "info");
   }
 
-  /** 刷新连接：重建全部观看端会话并重连信令（屏幕采集不中断） */
+  /** 刷新连接：重建全部观看端会话（信令正常时保持连接，避免服务端把空房间回收） */
   function refreshConnection(): void {
     if (!roomRef.current) {
       toast("还没有房间，先开始投屏", "warning");
       return;
     }
-    rebuildAllSessions();
-    signalRef.current?.reconnectNow();
-    toast("已刷新连接：重建会话并重连信令", "info");
+    if (signalStatus === "open") {
+      rebuildAllSessions();
+      toast("已重建全部观看端会话（信令保持连接）", "info");
+    } else {
+      // 信令本身没连接：重连后 onReopen 会自动重新入房并重建会话
+      signalRef.current?.reconnectNow();
+      toast("信令未连接，正在重连并重建会话", "info");
+    }
   }
 
   async function changeQuality(id: string): Promise<void> {
@@ -941,7 +946,7 @@ export function SenderPage() {
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 开始录制"}
           </button>
-          <button className="btn btn-sm" onClick={refreshConnection} title="重建所有观看端会话并重连信令，采集不中断">
+          <button className="btn btn-sm" onClick={refreshConnection} title="重建所有观看端会话；信令正常时保持连接，不会让房间失效">
             ⟳ 刷新连接
           </button>
           <span className="spacer" />
