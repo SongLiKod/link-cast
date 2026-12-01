@@ -344,6 +344,7 @@ object CastEngine {
         receiverBase = receiverUrl.trim()
         desiredRoomCode = roomCodeInput.trim()
         autoScale = 1f
+        runtimeFpsCap = 0
         limitStreak = 0
         healthyTicks = 0
         lastLimitReason = ""
@@ -492,6 +493,7 @@ object CastEngine {
     private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean) {
         running = false
         autoScale = 1f
+        runtimeFpsCap = 0
         limitStreak = 0
         healthyTicks = 0
         lastLimitReason = ""
@@ -569,15 +571,31 @@ object CastEngine {
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
 
+    /**
+     * 运行时帧率上限：默认跟随设置；连续 CPU 受限时自动降到 30（只降不升，避免来回抖动）。
+     * 0 = 未限制。
+     */
+    @Volatile
+    private var runtimeFpsCap = 0
+
+    private fun configuredFps(ctx: Context): Int =
+        prefs(ctx).getString("castFps", "60")?.toIntOrNull()?.coerceIn(15, 60) ?: 60
+
+    private fun effectiveFps(ctx: Context): Int {
+        val want = configuredFps(ctx)
+        return if (runtimeFpsCap in 1 until want) runtimeFpsCap else want
+    }
+
     private fun quality(ctx: Context): Quality {
         val p = prefs(ctx)
-        val fps = p.getString("castFps", "30")?.toIntOrNull()?.coerceIn(15, 60) ?: 30
-        // 码率给足：屏幕内容（文字/UI/视频）比摄像头画面更需要码率，否则大屏上会发虚
+        val fps = effectiveFps(ctx)
+        // 码率给足：屏幕内容（文字/UI/视频）比摄像头画面更需要码率，否则大屏上会发虚。
+        // 这里给的是"上限"，实际由 BWE 决定；给高一点不浪费，带宽不够时会自动降。
         val base = when (p.getString("castQuality", "auto")) {
             "smooth" -> Quality(1280, fps, 3000)
-            "hd" -> Quality(1920, fps, 12000)
-            "uhd" -> Quality(3840, fps, 25000)
-            else -> Quality(2560, fps, 12000)
+            "hd" -> Quality(1920, fps, 16000)
+            "uhd" -> Quality(3840, fps, 30000)
+            else -> Quality(2560, fps, 16000)
         }
         // 码率可单独覆盖（0 / 空 = 跟随档位）
         val override = p.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
@@ -1346,14 +1364,15 @@ object CastEngine {
     /** 编码输出尺寸/目标码率变化时写日志，便于判断"糊"是分辨率掉了还是码率不够 */
     private var lastEncInfo = ""
 
-    private fun maybeLogEncodeInfo(w: Int, h: Int, targetBps: Long) {
+    private fun maybeLogEncodeInfo(w: Int, h: Int, targetBps: Long, fps: Int) {
         if (w <= 0 || h <= 0) return
         val kbps = if (targetBps > 0) targetBps / 1000 else 0
-        val info = "${w}x${h}@${if (kbps > 0) "${kbps}kbps" else "?"}"
+        val capFps = appCtx?.let { effectiveFps(it) } ?: 0
+        val info = "${w}x${h}@${if (kbps > 0) "${kbps}kbps" else "?"} ${fps}fps"
         if (info == lastEncInfo) return
         lastEncInfo = info
         log(
-            "编码输出：$info（采集 ${captureW}x${captureH}）" +
+            "编码输出：$info（采集 ${captureW}x${captureH}，上限 ${capFps}fps）" +
                 if (kbps in 1..1500) "· 码率偏低，大屏会发虚，可换「超清」或改用 5GHz Wi-Fi" else "",
         )
     }
@@ -1363,29 +1382,36 @@ object CastEngine {
         if (reason != lastLimitReason) {
             lastLimitReason = reason
             when (reason) {
-                "cpu" -> log("画质受限：手机编码跟不上（CPU），建议在「投屏设置」里选流畅优先")
-                "bandwidth" -> log("画质受限：网络带宽不足（bandwidth），建议靠近路由器或用 5G Wi-Fi")
+                "cpu" -> log("画质受限：手机编码跟不上（CPU），正在尝试自动降低帧率")
+                "bandwidth" -> log("画质受限：网络带宽不足（bandwidth），建议靠近路由器或用 5GHz Wi-Fi")
                 "none" -> log("画质受限解除，编码恢复正常")
             }
         }
         if (reason == "none") {
             limitStreak = 0
-            // 连续 30 秒健康 → 把之前降下去的分辨率逐步恢复
-            healthyTicks++
-            if (healthyTicks >= 30 && autoScale < 1f) {
-                autoScale = (autoScale / 0.75f).coerceAtMost(1f)
-                healthyTicks = 0
-                log("网络/编码已恢复正常，自动把采集分辨率恢复到 ${(autoScale * 100).toInt()}%")
-            }
             return
         }
-        healthyTicks = 0
         limitStreak++
-        // 连续 5 秒受限：自动降一档采集分辨率（最低 60%），优先保证流畅
-        if (limitStreak >= 5 && autoScale > 0.6f) {
-            autoScale = (autoScale * 0.75f).coerceAtLeast(0.6f)
-            limitStreak = 0
-            log("持续${if (reason == "cpu") "编码压力" else "带宽不足"}，自动把采集分辨率降到 ${(autoScale * 100).toInt()}%（优先保证流畅）")
+        // 只对 CPU 做一次「降帧率」处理：连续 6 秒编码跟不上就把上限降到 30fps。
+        // 不再自动改采集分辨率 —— 重建 VirtualDisplay 会强制关键帧、造成明显卡顿，
+        // 分辨率的自适应交给 WebRTC（MAINTAIN_FRAMERATE）更平滑。
+        if (reason == "cpu" && limitStreak >= 6 && runtimeFpsCap == 0) {
+            val ctx = appCtx
+            if (ctx != null && configuredFps(ctx) > 30) {
+                runtimeFpsCap = 30
+                limitStreak = 0
+                log("持续编码压力，自动把帧率上限降到 30fps（优先保证不卡；重新开始投屏可恢复）")
+                main.post {
+                    if (!running) return@post
+                    val q = quality(ctx)
+                    runCatching { videoSource?.adaptOutputFormat(captureW, captureH, q.fps) }
+                    for (id in senders.keys.toList()) applySenderParams(id)
+                }
+            }
+        }
+        // 带宽不足：交给 WebRTC 自适应（保持帧率、降编码分辨率），这里只提示一次。
+        if (reason == "bandwidth" && limitStreak == 6) {
+            log("带宽不足：已交给自适应降低编码分辨率（保持帧率）；若持续卡顿请改用 5GHz Wi-Fi 或有线")
         }
     }
 
@@ -1476,7 +1502,7 @@ object CastEngine {
                 }
             }
             reportLimitation(limitReason)
-            maybeLogEncodeInfo(encW, encH, targetBps)
+            maybeLogEncodeInfo(encW, encH, targetBps, fps)
             maybeLogNetwork(nackCount, pliCount, remoteLost, remoteJitter)
             val codecName = (codecMap[codecId] ?: "").substringAfter("/")
             if (codecName.isNotEmpty() && codecName != lastCodecName) {

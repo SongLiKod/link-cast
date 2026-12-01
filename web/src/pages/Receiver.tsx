@@ -549,6 +549,34 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     showControls();
   }
 
+  // 全屏时把「显示控制按钮」的监听挂到 document：
+  // 鼠标事件落在 <video>/弹幕层上也能收到；某些浏览器把全屏元素放到顶层图层后，
+  // 只挂在容器上的 pointermove 会偶发收不到，这里做一层兜底。
+  useEffect(() => {
+    if (!isFs) return;
+    let last = 0;
+    const reveal = () => {
+      const now = Date.now();
+      if (now - last < 300) return;
+      last = now;
+      setControlsVisible(true);
+      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+      hideControlsTimerRef.current = setTimeout(() => {
+        if (!dmBarOpenRef.current) setControlsVisible(false);
+      }, 5000);
+    };
+    document.addEventListener("pointermove", reveal, { passive: true });
+    document.addEventListener("mousemove", reveal, { passive: true });
+    document.addEventListener("pointerdown", reveal, { passive: true });
+    document.addEventListener("touchstart", reveal, { passive: true });
+    return () => {
+      document.removeEventListener("pointermove", reveal);
+      document.removeEventListener("mousemove", reveal);
+      document.removeEventListener("pointerdown", reveal);
+      document.removeEventListener("touchstart", reveal);
+    };
+  }, [isFs]);
+
   async function rotateTo(target: "portrait" | "landscape"): Promise<void> {
     const so = window.screen?.orientation as (ScreenOrientation & { lock?: (orientation: string) => Promise<void> }) | undefined;
     const bridge = window.LinkCastAndroid;

@@ -34,6 +34,11 @@ class SettingsActivity : AppCompatActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "投屏设置"
+        // 首次安装时补上默认值：帧率默认 60（游戏/影视更顺滑），
+        // 否则单选按钮会因为"没有存过值"而错误地显示第一项（15fps）。
+        prefs.edit()
+            .putString("castFps", prefs.getString("castFps", "60") ?: "60")
+            .apply()
 
         val root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
@@ -104,10 +109,10 @@ class SettingsActivity : AppCompatActivity() {
             radio(
                 "castQuality",
                 listOf(
-                    "auto" to "自动（原生分辨率，≤2560 / 12 Mbps）",
+                    "auto" to "自动（原生分辨率，≤2560 / 16 Mbps）",
                     "smooth" to "流畅（720p / 3 Mbps，最省 CPU）",
-                    "hd" to "高清（1080p / 12 Mbps）",
-                    "uhd" to "超清（4K / 25 Mbps，较吃性能）",
+                    "hd" to "高清（1080p / 16 Mbps）",
+                    "uhd" to "超清（4K / 30 Mbps，较吃性能）",
                 ),
             )
             hint("投到电视/大屏建议「高清 1080p」以上；文字发虚多半是码率不够（Wi-Fi 建议 5GHz）。")
@@ -120,8 +125,8 @@ class SettingsActivity : AppCompatActivity() {
                 listOf(
                     "15" to "15 fps（省流量）",
                     "24" to "24 fps（影视）",
-                    "30" to "30 fps（推荐，最稳）",
-                    "60" to "60 fps（更顺滑，吃性能）",
+                    "30" to "30 fps（省电，文字为主）",
+                    "60" to "60 fps（推荐，游戏/影视更顺滑）",
                 ),
             )
         }

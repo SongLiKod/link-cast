@@ -744,6 +744,10 @@ hr.sep {
   opacity: 0;
   pointer-events: none;
 }
+/* 全屏无操作时连鼠标指针一起隐藏，移动鼠标即恢复按钮与指针 */
+.viewer-stage.controls-hidden {
+  cursor: none;
+}
 .stage-btn.active {
   background: var(--color-primary);
   border-color: var(--color-primary);

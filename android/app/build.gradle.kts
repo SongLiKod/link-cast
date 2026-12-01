@@ -11,8 +11,8 @@ android {
         applicationId = "app.linkcast.cast"
         minSdk = 26
         targetSdk = 35
-        versionCode = 25
-        versionName = "0.3.12"
+        versionCode = 26
+        versionName = "0.3.13"
     }
 
     buildTypes {
