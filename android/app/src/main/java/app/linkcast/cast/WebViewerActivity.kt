@@ -139,6 +139,7 @@ class WebViewerActivity : AppCompatActivity() {
         )
 
         setContentView(root)
+        view.addJavascriptInterface(OrientationBridge(), "LinkCastAndroid")
         view.loadUrl(url)
         hideSystemBars()
 
@@ -187,6 +188,38 @@ class WebViewerActivity : AppCompatActivity() {
     }
 
     private fun dp(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
+
+    /**
+     * 暴露给网页的桥：WebView 不支持 `screen.orientation.lock()`，
+     * 网页上的「竖屏/横屏」按钮会退回到这里，由原生锁定 Activity 方向。
+     */
+    private inner class OrientationBridge {
+        @android.webkit.JavascriptInterface
+        fun lockOrientation(value: String) {
+            runOnUiThread {
+                requestedOrientation = when (value) {
+                    "landscape" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_LANDSCAPE
+                    "portrait" -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT
+                    else -> android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                }
+                hideSystemBars()
+            }
+        }
+
+        @android.webkit.JavascriptInterface
+        fun unlockOrientation() {
+            runOnUiThread {
+                requestedOrientation = android.content.pm.ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED
+                hideSystemBars()
+            }
+        }
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 横竖屏切换后保持沉浸式，全屏容器随窗口重新布局
+        hideSystemBars()
+    }
 
     override fun onDestroy() {
         web?.let {

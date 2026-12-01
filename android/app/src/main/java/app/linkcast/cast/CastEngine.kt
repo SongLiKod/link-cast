@@ -61,6 +61,8 @@ object CastEngine {
         fun onDanmaku(fromName: String, text: String)
         fun onDanmakuEnabled(enabled: Boolean)
         fun onApprovalRequest(deviceId: String, deviceName: String)
+        /** 建房失败（如房间号被占用 6001），用于界面弹窗而不是只写日志 */
+        fun onRoomCreateFailed(code: Int, message: String)
         fun onLog(line: String)
     }
 
@@ -957,7 +959,10 @@ object CastEngine {
                     // 首次创建失败（如自定义房间号被占用/格式错误）
                     stopInternal(leaveRoom = false, stopProjection = true)
                     stopShareService()
-                    main.post { listener?.onRoomClosed(msg) }
+                    main.post {
+                        listener?.onRoomCreateFailed(code, msg)
+                        listener?.onRoomClosed(msg)
+                    }
                 }
             }
 

@@ -34,6 +34,16 @@ interface Link {
 
 const selfId = getViewerDeviceId();
 
+declare global {
+  interface Window {
+    /** Android 网页内核（WebView）注入的方向控制桥 */
+    LinkCastAndroid?: {
+      lockOrientation?: (value: "portrait" | "landscape" | string) => void;
+      unlockOrientation?: () => void;
+    };
+  }
+}
+
 export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   // ---- UI 状态 ----
   const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
@@ -541,15 +551,26 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
 
   async function rotateTo(target: "portrait" | "landscape"): Promise<void> {
     const so = window.screen?.orientation as (ScreenOrientation & { lock?: (orientation: string) => Promise<void> }) | undefined;
+    const bridge = window.LinkCastAndroid;
     try {
-      if (!so?.lock) {
+      if (so?.lock) {
+        await so.lock(target);
+        setOrientation(target);
+      } else if (bridge?.lockOrientation) {
+        // Android WebView 不支持 screen.orientation.lock，走原生桥
+        bridge.lockOrientation(target);
+        setOrientation(target);
+      } else {
         toast("当前浏览器不支持锁定屏幕方向", "warning");
         return;
       }
-      await so.lock(target);
-      setOrientation(target);
     } catch {
-      toast("旋转失败：请在手机全屏下使用（桌面浏览器通常不支持方向锁定）", "warning");
+      if (bridge?.lockOrientation) {
+        bridge.lockOrientation(target);
+        setOrientation(target);
+      } else {
+        toast("旋转失败：请在手机全屏下使用（桌面浏览器通常不支持方向锁定）", "warning");
+      }
     }
     showControls();
   }
@@ -565,6 +586,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         } catch {
           /* 部分浏览器不支持 unlock */
         }
+        window.LinkCastAndroid?.unlockOrientation?.();
         await document.exitFullscreen();
         return;
       }

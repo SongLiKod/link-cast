@@ -814,6 +814,23 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         Toast.makeText(this, "已开始共享屏幕", Toast.LENGTH_SHORT).show()
     }
 
+    override fun onRoomCreateFailed(code: Int, message: String) {
+        val detail = when (code) {
+            6001 -> "$message。\n\n请换一个 6 位数字，或把「自定义房间号」留空让 App 自动生成。"
+            else -> message
+        }
+        if (code == 6001) {
+            // 清空自定义房间号，下次点「开始投屏」会自动生成可用的
+            etRoomCode.setText("")
+            prefs.edit().putString("roomCode", "").apply()
+        }
+        AlertDialog.Builder(this)
+            .setTitle("创建房间失败")
+            .setMessage(detail)
+            .setPositiveButton("知道了", null)
+            .show()
+    }
+
     override fun onRoomClosed(reason: String) {
         resetRoomUi()
         btnCreate.isEnabled = true
