@@ -145,48 +145,86 @@ jobs:
 
       - name: Resolve version
         id: version
+        shell: bash
+        env:
+          EVENT_NAME: ${{ github.event_name }}
+          INPUT_VERSION: ${{ inputs.version }}
+          INPUT_PRERELEASE: ${{ inputs.prerelease }}
         run: |
-          if [[ "${{ github.event_name }}" == "workflow_dispatch" && -n "${{ inputs.version }}" ]]; then
-            TAG="${{ inputs.version }}"
-            PRE="${{ inputs.prerelease }}"
+          set -euo pipefail
+          if [[ "$EVENT_NAME" == "workflow_dispatch" && -n "$INPUT_VERSION" ]]; then
+            RAW="$INPUT_VERSION"
+            PRE="$INPUT_PRERELEASE"
           else
-            TAG="${GITHUB_REF#refs/tags/}"
+            RAW="${GITHUB_REF_NAME:-${GITHUB_REF:-}}"
+            RAW="${RAW#refs/tags/}"
             PRE="false"
           fi
-          # 带后缀的版本（如 v0.3.0-beta.1）自动标记 pre-release
-          if [[ "$TAG" == *-* ]]; then
+          # 统一成 vX.Y.Z；允许手动输入 0.3.18 或 v0.3.18
+          RAW="$(printf '%s' "$RAW" | tr -d '[:space:]')"
+          RAW="${RAW#[vV]}"
+          if [[ -z "$RAW" ]]; then
+            echo "::error::version is empty (workflow_dispatch 需要填写 v0.3.x)"
+            exit 1
+          fi
+          TAG="v${RAW}"
+          # 带后缀的版本（如 0.3.0-beta.1）自动标记 pre-release
+          if [[ "$RAW" == *-* ]]; then
             PRE="true"
           fi
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
-          echo "number=${TAG#v}" >> "$GITHUB_OUTPUT"
+          echo "number=$RAW" >> "$GITHUB_OUTPUT"
           echo "prerelease=$PRE" >> "$GITHUB_OUTPUT"
+          echo "resolved tag=$TAG number=$RAW prerelease=$PRE"
 
       - name: Prepare release files
+        shell: bash
         run: |
+          set -euo pipefail
           VERSION="${{ steps.version.outputs.number }}"
           mkdir -p upload
           echo "Downloaded artifacts:"
-          find dist-artifacts -type f -print
+          find dist-artifacts -type f -print | sort
 
-          cp dist-artifacts/LinkCast-web.zip "upload/LinkCast-web-${VERSION}.zip"
-          if [[ -f dist-artifacts/app-release.apk ]]; then
-            cp dist-artifacts/app-release.apk "upload/LinkCast-${VERSION}.apk"
-          fi
-          if [[ -f dist-artifacts/app-debug.apk ]]; then
-            cp dist-artifacts/app-debug.apk "upload/LinkCast-${VERSION}-debug.apk"
-          fi
+          # 说明：upload-artifact 会保留通配符之后的目录结构。
+          # Android 上传的是 debug/*.apk + release/*.apk，下载后是
+          # dist-artifacts/debug/app-debug.apk、dist-artifacts/release/app-release.apk，
+          # 所以这里必须用 find 递归查找，不能假设在根目录。
+          copy_first() { # <文件名> <目标路径>
+            local src
+            src="$(find dist-artifacts -type f -name "$1" -print -quit)"
+            if [[ -n "$src" ]]; then
+              cp "$src" "$2"
+              echo "copied $src -> $2"
+            fi
+          }
 
-          for f in dist-artifacts/*.exe; do
-            [ -e "$f" ] || continue
-            base=$(basename "$f")
+          copy_first 'LinkCast-web.zip' "upload/LinkCast-web-${VERSION}.zip"
+          copy_first 'app-release.apk' "upload/LinkCast-${VERSION}.apk"
+          copy_first 'app-debug.apk' "upload/LinkCast-${VERSION}-debug.apk"
+
+          while IFS= read -r f; do
+            base="$(basename "$f")"
             case "$base" in
               *Setup*) cp "$f" "upload/LinkCast-Setup-${VERSION}.exe" ;;
               *portable*) cp "$f" "upload/LinkCast-${VERSION}-portable.exe" ;;
               *) cp "$f" "upload/$base" ;;
             esac
+            echo "copied $f"
+          done < <(find dist-artifacts -type f -name '*.exe' -print)
+
+          # 只对实际存在的文件生成校验和，避免未匹配的 glob 让 sha256sum 直接报错退出
+          (cd upload && find . -maxdepth 1 -type f ! -name 'SHA256SUMS.txt' -printf '%f\n' | sort | xargs -r sha256sum > SHA256SUMS.txt)
+
+          # 三类产物都必须存在，避免上游路径变化后悄悄发布一个缺文件的 Release
+          for pattern in "upload/*.zip" "upload/*.apk" "upload/*.exe"; do
+            if ! compgen -G "$pattern" >/dev/null; then
+              echo "::error::缺少产物 $pattern，检查 Web/Windows/Android 作业是否都上传成功"
+              exit 1
+            fi
           done
 
-          (cd upload && sha256sum *.zip *.apk *.exe > SHA256SUMS.txt)
+          echo "Release files:"
           ls -lh upload/
 
       - name: Create GitHub Release
