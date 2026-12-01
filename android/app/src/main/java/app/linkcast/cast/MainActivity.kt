@@ -262,6 +262,9 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     override fun onStart() {
         super.onStart()
         CastEngine.listener = this
+        // 实时状态里的信令：如果投屏期间 Activity 在后台，状态可能已经变化，
+        // 回来时用引擎里的最新状态刷新，避免一直停在「重连中…」。
+        if (CastEngine.isRunning()) renderSignalStatus(CastEngine.signalStatus())
         startDiscovery()
         // 采集预览：直接显示编码进视频流的画面（黑屏时一眼看出是采集端还是传输端）
         CastEngine.setPreviewListener { bitmap, mean ->
@@ -365,7 +368,10 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         refreshA11yButton()
         refreshParamsSummary()
         refreshAddresses()
-        if (CastEngine.isRunning()) CastOverlay.show(this)
+        if (CastEngine.isRunning()) {
+            renderSignalStatus(CastEngine.signalStatus())
+            CastOverlay.show(this)
+        }
     }
 
     /** 首页显示当前投屏参数（在「投屏设置」里改完返回后自动刷新） */
@@ -805,6 +811,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         stopRoomAgeTicker()
         roomCard.visibility = android.view.View.GONE
         danmakuCard.visibility = android.view.View.GONE
+        tvSignal.text = "信令：未连接"
         tvViewers.text = "观看端 0"
         tvBitrate.text = "码率 -- kbps"
         tvFps.text = "帧率 -- fps"
@@ -843,13 +850,17 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     // ---------- CastEngine.Listener（主线程回调） ----------
 
     override fun onSignalStatus(status: String) {
-        val label = when (status) {
+        renderSignalStatus(status)
+    }
+
+    /** 把信令状态渲染到实时状态区（从后台回来时也会用 CastEngine 的最新状态刷新） */
+    private fun renderSignalStatus(status: String) {
+        tvSignal.text = when (status) {
             "open" -> "信令：已连接"
             "connecting" -> "信令：连接中…"
             "reconnecting" -> "信令：重连中…"
             else -> "信令：已断开"
         }
-        tvSignal.text = label
     }
 
     override fun onRoomReady(roomCode: String, link: String) {

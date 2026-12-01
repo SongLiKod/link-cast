@@ -22,6 +22,8 @@ class SignalingClient(
     url: String,
     private val onMessage: (type: String, payload: JSONObject) -> Unit,
     private val onStatus: (status: String) -> Unit,
+    /** 连接失败原因（用于日志，便于区分“服务没开/端口不通/被服务端关闭”） */
+    private val onError: ((message: String) -> Unit)? = null,
 ) {
     private val client = OkHttpClient.Builder()
         .pingInterval(20, TimeUnit.SECONDS)
@@ -164,6 +166,7 @@ class SignalingClient(
             val wasConnected = connected
             connected = false
             stopPing()
+            main.post { onError?.invoke(t.message ?: t.javaClass.simpleName) }
             if (closedByUser) return
             main.post { onStatus("reconnecting") }
             if (ws === webSocket) ws = null
@@ -182,6 +185,7 @@ class SignalingClient(
             connected = false
             stopPing()
             if (ws === webSocket) ws = null
+            if (code != 1000) main.post { onError?.invoke("服务端关闭连接 $code ${reason.take(60)}") }
             if (closedByUser) {
                 main.post { onStatus("closed") }
             } else {

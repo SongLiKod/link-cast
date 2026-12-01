@@ -313,11 +313,17 @@ export function createAppServer(config: ServerConfig): AppServer {
 
   function leaveRoom(conn: ClientConn, reason: string): void {
     const room = roomOf(conn);
+    // 先记下这条连接是否仍是房间的当前成员：快速重连时旧连接的 close 回调
+    // 可能晚于新连接入房，此时不能把新连接从房间里删掉。
+    const wasMember = room ? room.leave(conn) : undefined;
     conn.roomId = undefined;
     conn.isOwner = false;
     conn.pending = false;
     if (!room) return;
-    room.leave(conn.deviceId);
+    if (!wasMember) {
+      log.info(`stale connection close ignored (${conn.deviceId})`);
+      return;
+    }
     pushPeerLeft(room, conn.deviceId, reason);
     if (room.empty) {
       // 断线/心跳超时不要立刻删房间：客户端可能马上用 qrToken 重连回来

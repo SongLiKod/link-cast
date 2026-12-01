@@ -51,6 +51,8 @@ class ScreenShareService : Service() {
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
     private var networkCallback: ConnectivityManager.NetworkCallback? = null
+    /** 注册 NetworkCallback 时会立刻回调一次 onAvailable，这不是“网络变化”，跳过 */
+    private var skipFirstNetworkCallback = true
     private val main = Handler(Looper.getMainLooper())
 
     override fun onBind(intent: Intent?): IBinder? = null
@@ -120,6 +122,11 @@ class ScreenShareService : Service() {
             val cm = getSystemService(ConnectivityManager::class.java)
             val cb = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    if (skipFirstNetworkCallback) {
+                        // 注册回调时系统会立刻回调当前网络，跳过，避免刚连上信令就马上重连
+                        skipFirstNetworkCallback = false
+                        return
+                    }
                     main.postDelayed({ if (CastEngine.isRunning()) CastEngine.onNetworkChanged() }, 1500)
                 }
             }
@@ -135,6 +142,7 @@ class ScreenShareService : Service() {
             }
         }
         networkCallback = null
+        skipFirstNetworkCallback = true
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {

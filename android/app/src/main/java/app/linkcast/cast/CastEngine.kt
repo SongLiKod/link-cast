@@ -79,6 +79,10 @@ object CastEngine {
     private var capturer: VideoCapturer? = null
     private var projection: MediaProjection? = null
     private var signaling: SignalingClient? = null
+    /** 最近一次信令状态：Activity 从后台回来时用它刷新界面，避免显示过期状态 */
+    @Volatile
+    private var lastSignalStatus = "connecting"
+    private var lastNetworkReconnectAt = 0L
     private val fileReceivers = mutableMapOf<String, FileReceiver>()
 
     private val tickRunnable = object : Runnable {
@@ -357,6 +361,8 @@ object CastEngine {
         lastNetInfo = ""
         lastRemoteLost = 0L
         lastCodecName = ""
+        lastSignalStatus = "connecting"
+        lastNetworkReconnectAt = 0L
         roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
         roomPassword = password
         danmakuEnabled = true
@@ -462,6 +468,14 @@ object CastEngine {
      */
     fun onNetworkChanged() {
         if (!running) return
+        // 某些机型/系统会在 Wi-Fi 信号变化时反复回调 onAvailable；
+        // 10 秒内只重连一次，避免出现「一直重连中」的循环。
+        val now = System.currentTimeMillis()
+        if (now - lastNetworkReconnectAt < 10_000) {
+            log("网络变化，但刚重连过，本次忽略")
+            return
+        }
+        lastNetworkReconnectAt = now
         log("网络已变化，正在重连信令…")
         reconnectSignaling("网络变化")
     }
@@ -527,6 +541,7 @@ object CastEngine {
         lastNetInfo = ""
         lastRemoteLost = 0L
         lastCodecName = ""
+        lastSignalStatus = "closed"
         stopRecording()
         main.removeCallbacks(tickRunnable)
         if (leaveRoom) signaling?.send("room.leave", JSONObject().put("reason", "hangup"))
@@ -778,11 +793,17 @@ object CastEngine {
     private fun connectSignaling() {
         val url = "ws://${Hosts.forUrl(hostIp)}:8787"
         log("连接信令 $url")
-        signaling = SignalingClient(
+        lateinit var client: SignalingClient
+        client = SignalingClient(
             url,
-            { type, payload -> handleSignal(type, payload) },
+            // 只处理「当前这条信令连接」的消息；旧连接关闭过程中的迟到消息直接丢弃
+            { type, payload -> if (signaling === client) handleSignal(type, payload) },
             { status ->
                 main.post {
+                    // 关键：旧连接的 onClosed/onFailure 可能晚于新连接的 onOpen 到达，
+                    // 如果不判断就会把「已连接」覆盖成「重连中…」，界面永远停在重连中。
+                    if (signaling !== client) return@post
+                    lastSignalStatus = status
                     listener?.onSignalStatus(status)
                     if (status != "open" || !running) return@post
                     if (roomCode.isNotEmpty() && roomQrToken.isNotEmpty()) {
@@ -802,8 +823,10 @@ object CastEngine {
                     }
                 }
             },
+            { message -> if (signaling === client) log("信令连接异常：$message") },
         )
-        signaling?.connect()
+        signaling = client
+        client.connect()
     }
 
     private fun deviceMsg(ctx: Context) = Msg.device(ctx, deviceName, wantSystemAudio)
@@ -1011,10 +1034,16 @@ object CastEngine {
 
             "room.kicked" -> {
                 val reason = payload.optString("reason", "kicked")
-                log("已被移出房间：$reason")
-                stopInternal(leaveRoom = false, stopProjection = true)
-                stopShareService()
-                main.post { listener?.onRoomClosed(reason) }
+                // 快速重连时服务端会把「旧连接」标记为 duplicate_device 并踢掉；
+                // 这是新连接接管，不是真的被房主移出房间，不能因此停止投屏。
+                if (reason == "duplicate_device") {
+                    log("旧信令连接已被新连接替换（快速重连），忽略")
+                } else {
+                    log("已被移出房间：$reason")
+                    stopInternal(leaveRoom = false, stopProjection = true)
+                    stopShareService()
+                    main.post { listener?.onRoomClosed(reason) }
+                }
             }
 
             "error" -> {
@@ -1581,6 +1610,7 @@ object CastEngine {
 
     fun isRunning(): Boolean = running
     fun roomCode(): String = roomCode
+    fun signalStatus(): String = lastSignalStatus
     fun roomCreatedAt(): Long = roomCreatedAt
     fun linkUrl(): String = linkUrl
     fun danmakuEnabled(): Boolean = danmakuEnabled

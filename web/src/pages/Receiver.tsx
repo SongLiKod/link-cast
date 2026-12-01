@@ -207,6 +207,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         setDanmakuItems((prev) => [...prev.slice(-49), item]);
       }),
       sig.on("room.kicked", (payload) => {
+        // 快速重连时服务端会把旧连接标记为 duplicate_device；新连接已经接管，不能当成被房主踢出
+        if (String(payload.reason ?? "") === "duplicate_device") return;
         toast(`已被移出房间：${String(payload.reason ?? "")}`, "danger");
         teardownLink();
         setRoom(null);

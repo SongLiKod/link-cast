@@ -172,8 +172,14 @@ object ViewerEngine {
 
         val url = "ws://${Hosts.forUrl(host)}:8787"
         log("连接信令 $url")
-        signaling = SignalingClient(url, { type, payload -> handleSignal(type, payload) }, { status -> onSignalStatus(status) })
-        signaling?.connect()
+        lateinit var client: SignalingClient
+        client = SignalingClient(
+            url,
+            { type, payload -> if (signaling === client) handleSignal(type, payload) },
+            { status -> if (signaling === client) onSignalStatus(status) },
+        )
+        signaling = client
+        client.connect()
         main.removeCallbacks(statsRunnable)
         main.removeCallbacks(joinTimeout)
         main.postDelayed(statsRunnable, 1000)
@@ -239,12 +245,14 @@ object ViewerEngine {
             noFrameRecoveries = 0
             lastRecoveryAt = 0L
             val url = "ws://${Hosts.forUrl(host)}:8787"
-            signaling = SignalingClient(
+            lateinit var client: SignalingClient
+            client = SignalingClient(
                 url,
-                { type, payload -> handleSignal(type, payload) },
-                { status -> onSignalStatus(status) },
+                { type, payload -> if (signaling === client) handleSignal(type, payload) },
+                { status -> if (signaling === client) onSignalStatus(status) },
             )
-            signaling?.connect()
+            signaling = client
+            client.connect()
             state("reconnecting", "正在重连…")
         }
     }
@@ -447,7 +455,14 @@ object ViewerEngine {
             }
 
             "room.ended" -> endWith("房间已结束")
-            "room.kicked" -> endWith("已被移出房间：${payload.optString("reason", "")}")
+            "room.kicked" -> {
+                val reason = payload.optString("reason", "")
+                if (reason == "duplicate_device") {
+                    log("旧信令连接已被新连接替换（快速重连），忽略")
+                } else {
+                    endWith("已被移出房间：$reason")
+                }
+            }
 
             "room.danmaku" -> {
                 val enabled = payload.optBoolean("enabled", true)

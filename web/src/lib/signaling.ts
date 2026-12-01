@@ -132,6 +132,8 @@ export class SignalingClient {
     this.ws = ws;
 
     ws.onopen = () => {
+      // 旧 socket 在 reconnectNow 后可能迟到触发，忽略，避免覆盖新连接状态
+      if (this.ws !== ws) return;
       this.attempt = 0;
       this.setStatus("open");
       this.lastPongAt = Date.now();
@@ -146,6 +148,7 @@ export class SignalingClient {
     };
 
     ws.onmessage = (ev) => {
+      if (this.ws !== ws) return;
       let msg: { v: number; id: string; ts: number; type: string; payload: Record<string, unknown> };
       try {
         msg = JSON.parse(String(ev.data));
@@ -157,6 +160,9 @@ export class SignalingClient {
     };
 
     ws.onclose = (ev) => {
+      // 关键：旧 socket 的关闭事件如果晚于新 socket 打开，不能把 this.ws 置空、
+      // 否则会出现“状态一直重连中 / 反复重连”。
+      if (this.ws !== ws) return;
       this.stopHeartbeat();
       this.ws = null;
       if (this.closedByUser) {

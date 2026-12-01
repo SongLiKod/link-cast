@@ -154,11 +154,13 @@ export class Room {
     return conn;
   }
 
-  leave(deviceId: string): ClientConn | undefined {
-    const conn = this.members.get(deviceId);
-    this.members.delete(deviceId);
-    this.pending.delete(deviceId);
-    return conn;
+  /** 移除成员；只有「当前这条连接」仍是房间成员时才移除（避免旧连接的 close 回调误删新连接） */
+  leave(client: ClientConn): ClientConn | undefined {
+    const current = this.members.get(client.deviceId);
+    if (current !== client) return undefined;
+    this.members.delete(client.deviceId);
+    this.pending.delete(client.deviceId);
+    return client;
   }
 
   get empty(): boolean {
