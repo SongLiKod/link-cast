@@ -173,7 +173,7 @@ class WebViewerActivity : AppCompatActivity() {
         }
     }
 
-    /** 在「页面原样」和「video 铺满整屏」之间切换 */
+    /** 在「页面原样」和「画面铺满整屏」之间切换（保留页面右上角按钮/弹幕层） */
     private fun toggleVideoFullscreen() {
         val js = """
             (function(){
@@ -181,9 +181,14 @@ class WebViewerActivity : AppCompatActivity() {
               var s=document.getElementById(id);
               if(s){ s.remove(); return 'off'; }
               s=document.createElement('style'); s.id=id;
-              s.textContent='video{position:fixed!important;left:0!important;top:0!important;'+
-                'width:100vw!important;height:100vh!important;max-width:none!important;max-height:none!important;'+
-                'object-fit:contain!important;background:#000!important;z-index:2147483646!important}';
+              s.textContent=
+                '.viewer-stage{position:fixed!important;left:0!important;top:0!important;'+
+                'width:100vw!important;height:100vh!important;max-height:none!important;'+
+                'border-radius:0!important;background:#000!important;z-index:2147483646!important}'+
+                '.viewer-stage .cast-canvas{width:100%!important;height:100%!important;'+
+                'min-height:0!important;aspect-ratio:auto!important;border-radius:0!important}'+
+                '.viewer-stage .cast-canvas video{width:100%!important;height:100%!important;'+
+                'max-height:none!important;object-fit:contain!important;background:#000!important}';
               (document.head||document.documentElement).appendChild(s);
               return 'on';
             })()

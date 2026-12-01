@@ -33,6 +33,19 @@ class ScreenShareService : Service() {
         private const val NOTIF_INTERRUPTED_ID = 43
         /** 通知栏「发弹幕」直接回复的 RemoteInput key */
         private const val KEY_DANMAKU = "linkcast_danmaku_reply"
+
+        /** 当前服务实例（用于把最新弹幕更新到常驻通知，作为悬浮窗不可用时的兜底） */
+        @Volatile
+        private var instance: ScreenShareService? = null
+
+        @Volatile
+        private var lastDanmaku = ""
+
+        /** 收到弹幕时更新常驻通知：即使没有悬浮窗权限，下拉通知栏也能看到最新一条 */
+        fun updateDanmaku(name: String, text: String) {
+            lastDanmaku = if (name.isBlank()) text else "$name：$text"
+            instance?.let { svc -> svc.main.post { svc.refreshNotification() } }
+        }
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -44,7 +57,20 @@ class ScreenShareService : Service() {
 
     override fun onCreate() {
         super.onCreate()
+        instance = this
         createChannel()
+    }
+
+    override fun onDestroy() {
+        if (instance === this) instance = null
+        CastOverlay.hide()
+        unregisterNetworkCallback()
+        releaseWifiLock()
+        releaseWakeLock()
+        if (CastEngine.isRunning()) {
+            CastEngine.stopByUser()
+        }
+        super.onDestroy()
     }
 
     @SuppressLint("WakelockTimeout")
@@ -203,17 +229,6 @@ class ScreenShareService : Service() {
         super.onTaskRemoved(rootIntent)
     }
 
-    override fun onDestroy() {
-        CastOverlay.hide()
-        unregisterNetworkCallback()
-        releaseWifiLock()
-        releaseWakeLock()
-        if (CastEngine.isRunning()) {
-            CastEngine.stopByUser()
-        }
-        super.onDestroy()
-    }
-
     private fun createChannel() {
         if (Build.VERSION.SDK_INT >= 26) {
             val channel = NotificationChannel(CHANNEL_ID, "投屏服务", NotificationManager.IMPORTANCE_LOW)
@@ -229,6 +244,13 @@ class ScreenShareService : Service() {
         Intent(this, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
         PendingIntent.FLAG_IMMUTABLE,
     )
+
+    /** 收到弹幕时刷新常驻通知（不需要悬浮窗权限也能在下拉通知里看到最新一条） */
+    private fun refreshNotification() {
+        runCatching {
+            getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
+        }
+    }
 
     private fun buildNotification(): Notification {
         val stopIntent = PendingIntent.getService(
@@ -258,10 +280,12 @@ class ScreenShareService : Service() {
             @Suppress("DEPRECATION")
             Notification.Builder(this)
         }
+        val summary = if (lastDanmaku.isNotBlank()) "最新弹幕：$lastDanmaku" else "后台运行中 · 下拉可直接发弹幕，不必切回 App"
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("LinkCast 正在共享屏幕")
-            .setContentText("后台运行中 · 下拉可直接发弹幕，不必切回 App")
+            .setContentText(summary)
+            .setStyle(Notification.BigTextStyle().bigText(summary))
             .setContentIntent(contentIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)

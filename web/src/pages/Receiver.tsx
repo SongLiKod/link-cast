@@ -473,12 +473,27 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
 
   // ---- 全屏观看 ----
   useEffect(() => {
-    const sync = () => setIsFs(document.fullscreenElement === stageRef.current);
+    type FsDoc = Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const doc = document as FsDoc;
+    const fsEl = (): Element | null => doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
+    const sync = () => {
+      const el = fsEl();
+      // 标准全屏、webkit 全屏、以及全屏元素在舞台内部（视频元素全屏）都算全屏
+      setIsFs(!!el && (el === stageRef.current || (stageRef.current?.contains(el) ?? false)));
+    };
     document.addEventListener("fullscreenchange", sync);
+    document.addEventListener("webkitfullscreenchange", sync as EventListener);
     return () => {
       document.removeEventListener("fullscreenchange", sync);
+      document.removeEventListener("webkitfullscreenchange", sync as EventListener);
       // 离开观看页时不要停留在全屏
-      if (document.fullscreenElement === stageRef.current) void document.exitFullscreen().catch(() => undefined);
+      if (fsEl() === stageRef.current) {
+        if (doc.exitFullscreen) void doc.exitFullscreen().catch(() => undefined);
+        else doc.webkitExitFullscreen?.();
+      }
     };
   }, []);
 
@@ -784,10 +799,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }
 
   async function toggleFullscreen(): Promise<void> {
-    const stage = stageRef.current;
+    type FsDoc = Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    type FsStage = HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+    const stage = stageRef.current as FsStage | null;
     const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
+    const doc = document as FsDoc;
     try {
-      if (document.fullscreenElement === stage) {
+      if (doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage) {
         const so = window.screen?.orientation as (ScreenOrientation & { unlock?: () => void }) | undefined;
         try {
           so?.unlock?.();
@@ -795,11 +816,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           /* 部分浏览器不支持 unlock */
         }
         window.LinkCastAndroid?.unlockOrientation?.();
-        await document.exitFullscreen();
+        if (doc.exitFullscreen) await doc.exitFullscreen();
+        else doc.webkitExitFullscreen?.();
         return;
       }
       if (stage?.requestFullscreen) {
         await stage.requestFullscreen({ navigationUI: "hide" });
+        return;
+      }
+      if (stage?.webkitRequestFullscreen) {
+        await stage.webkitRequestFullscreen();
         return;
       }
       // iOS Safari 不支持元素全屏，退化为系统视频全屏

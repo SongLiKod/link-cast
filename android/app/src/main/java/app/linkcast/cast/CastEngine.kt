@@ -98,6 +98,9 @@ object CastEngine {
     private var roomMode = "open"
     private var roomPassword = ""
     private var danmakuEnabled = true
+    /** 没有悬浮窗权限时只提示一次，避免每条弹幕都刷日志 */
+    @Volatile
+    private var danmakuOverlayWarned = false
     private var roomCode = ""
     private var roomQrToken = ""
     private var linkUrl = ""
@@ -357,6 +360,7 @@ object CastEngine {
         roomMode = if (mode in listOf("open", "password", "approval")) mode else "open"
         roomPassword = password
         danmakuEnabled = true
+        danmakuOverlayWarned = false
         joinedOnce = false
         rejoinPending = false
         roomCode = ""
@@ -547,6 +551,7 @@ object CastEngine {
         roomCreatedAt = 0L
         desiredRoomCode = ""
         danmakuEnabled = true
+        danmakuOverlayWarned = false
         joinedOnce = false
         pendingIce.clear()
         relayRequested.clear()
@@ -963,8 +968,16 @@ object CastEngine {
                 if (text.isNotEmpty()) {
                     main.post {
                         listener?.onDanmaku(name, text)
-                        // 投屏时用户多半在别的 App 里，悬浮显示这条弹幕（可关闭）
-                        appCtx?.let { CastOverlay.showDanmaku(it, name, text) }
+                        appCtx?.let { ctx ->
+                            // 1) 悬浮弹幕（需要悬浮窗权限，实时可见）
+                            CastOverlay.showDanmaku(ctx, name, text)
+                            // 2) 常驻通知（没有悬浮窗权限时的兜底，下拉即可看到/回复）
+                            ScreenShareService.updateDanmaku(name, text)
+                            if (!CastOverlay.canDraw(ctx) && !danmakuOverlayWarned) {
+                                danmakuOverlayWarned = true
+                                log("收到弹幕，但没有悬浮窗权限，无法实时显示；下拉通知栏可查看/回复，或在设置里开启悬浮窗")
+                            }
+                        }
                     }
                 }
             }

@@ -605,16 +605,30 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
 
     /** 悬浮共享提示只在本机显示（FLAG_SECURE，不进入观看端画面） */
     private fun ensureOverlayThenStart() {
-        if (!CastOverlay.isEnabled(this) || CastOverlay.canDraw(this)) {
+        val canDraw = CastOverlay.canDraw(this)
+        val shareNeeds = CastOverlay.isEnabled(this) && !canDraw
+        // 悬浮弹幕默认开启：没授权的话，投屏时观众弹幕就无法实时显示
+        val danmakuNeeds = prefs.getBoolean("danmakuOverlay", true) && !canDraw
+        if (!shareNeeds && !danmakuNeeds) {
             ensureBatteryThenStart()
             return
         }
-        AlertDialog.Builder(this)
-            .setTitle("开启悬浮共享提示")
-            .setMessage(
+        val message = when {
+            shareNeeds && danmakuNeeds ->
+                "开启后：\n" +
+                    "1) 切到视频 App / 全屏播放时，左上角显示「正在共享屏幕」；\n" +
+                    "2) 观众发来的弹幕会短暂显示在屏幕底部，实时可见。\n\n" +
+                    "共享提示不会进入观看端画面；弹幕会出现在投屏画面里（观看端也能看到这一条）。"
+            shareNeeds ->
                 "开启后，即使你切到视频 App、全屏播放，也能在屏幕左上角看到「正在共享屏幕」。\n\n" +
-                    "该提示只在本机显示，不会出现在观看端画面里。",
-            )
+                    "该提示只在本机显示，不会出现在观看端画面里。"
+            else ->
+                "观众发来的弹幕会短暂显示在屏幕底部，这样你切到视频 App 时也能实时看到。\n\n" +
+                    "弹幕会出现在投屏画面里（观看端也能看到这一条），可在「投屏设置 → 悬浮弹幕」关闭。"
+        }
+        AlertDialog.Builder(this)
+            .setTitle(if (danmakuNeeds && !shareNeeds) "开启悬浮弹幕" else "开启悬浮窗权限")
+            .setMessage(message)
             .setPositiveButton("去开启") { _, _ -> CastOverlay.requestPermission(this) }
             .setNegativeButton("仍然投屏") { _, _ -> ensureBatteryThenStart() }
             .setOnCancelListener { ensureBatteryThenStart() }
@@ -848,7 +862,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         renderQr(link)
         startRoomAgeTicker()
         appendLog("房间就绪，等待观看端扫码…")
-        Toast.makeText(this, "已开始共享屏幕", Toast.LENGTH_SHORT).show()
+        Toast.makeText(this, "已开始共享屏幕 · 下拉通知栏可直接发弹幕", Toast.LENGTH_SHORT).show()
     }
 
     override fun onRoomCreateFailed(code: Int, message: String) {
