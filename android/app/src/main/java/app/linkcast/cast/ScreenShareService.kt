@@ -6,6 +6,7 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
 import android.app.Service
 import android.content.Context
 import android.content.Intent
@@ -30,6 +31,8 @@ class ScreenShareService : Service() {
         const val CHANNEL_ID = "linkcast_cast"
         const val NOTIF_ID = 42
         private const val NOTIF_INTERRUPTED_ID = 43
+        /** 通知栏「发弹幕」直接回复的 RemoteInput key */
+        private const val KEY_DANMAKU = "linkcast_danmaku_reply"
     }
 
     private var wakeLock: PowerManager.WakeLock? = null
@@ -138,6 +141,21 @@ class ScreenShareService : Service() {
             return START_NOT_STICKY
         }
 
+        // 通知栏「发弹幕」：在通知里直接输入，不必切回 App（不打断当前投屏内容）
+        if (intent.action == ACTION_DANMAKU) {
+            val results = RemoteInput.getResultsFromIntent(intent)
+            val text = results?.getCharSequence(KEY_DANMAKU)?.toString()?.trim().orEmpty()
+            if (text.isNotEmpty() && CastEngine.isRunning()) {
+                CastEngine.sendDanmaku(text)
+                CastEngine.logPublic("已从通知栏发送弹幕")
+            }
+            // 刷新通知，清空回复框
+            runCatching {
+                getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
+            }
+            return START_STICKY
+        }
+
         val resultCode = intent.getIntExtra("resultCode", Activity.RESULT_CANCELED)
         @Suppress("DEPRECATION")
         val data: Intent? =
@@ -219,6 +237,21 @@ class ScreenShareService : Service() {
             Intent(this, ScreenShareService::class.java).setAction(ACTION_STOP),
             PendingIntent.FLAG_IMMUTABLE,
         )
+        // 通知栏内联回复：直接发弹幕，不必切回 App
+        val danmakuFlags = PendingIntent.FLAG_UPDATE_CURRENT or
+            (if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0)
+        val danmakuPending = PendingIntent.getService(
+            this,
+            3,
+            Intent(this, ScreenShareService::class.java).setAction(ACTION_DANMAKU),
+            danmakuFlags,
+        )
+        val remoteInput = RemoteInput.Builder(KEY_DANMAKU)
+            .setLabel("输入弹幕内容…")
+            .build()
+        val danmakuAction = Notification.Action.Builder(null, "发弹幕", danmakuPending)
+            .addRemoteInput(remoteInput)
+            .build()
         val builder = if (Build.VERSION.SDK_INT >= 26) {
             Notification.Builder(this, CHANNEL_ID)
         } else {
@@ -228,11 +261,12 @@ class ScreenShareService : Service() {
         return builder
             .setSmallIcon(android.R.drawable.ic_menu_slideshow)
             .setContentTitle("LinkCast 正在共享屏幕")
-            .setContentText("后台运行中 · 观看端可通过房间码/链接加入")
+            .setContentText("后台运行中 · 下拉可直接发弹幕，不必切回 App")
             .setContentIntent(contentIntent())
             .setOngoing(true)
             .setOnlyAlertOnce(true)
             .setCategory(Notification.CATEGORY_SERVICE)
+            .addAction(danmakuAction)
             .addAction(Notification.Action.Builder(null, "停止", stopIntent).build())
             .build()
     }
@@ -258,4 +292,5 @@ class ScreenShareService : Service() {
     }
 
     private val ACTION_STOP = "app.linkcast.cast.STOP"
+    private val ACTION_DANMAKU = "app.linkcast.cast.DANMAKU"
 }

@@ -466,7 +466,15 @@ hr.sep {
   border-radius: var(--radius-md);
   overflow: hidden;
   background: var(--bg-canvas);
-  touch-action: manipulation;
+  /* 缩放/平移需要自己处理手势，避免浏览器把双指当成页面缩放 */
+  touch-action: none;
+  user-select: none;
+}
+.viewer-stage.zoomed {
+  cursor: grab;
+}
+.viewer-stage.zoomed:active {
+  cursor: grabbing;
 }
 .viewer-stage:fullscreen {
   width: 100vw;
@@ -1142,6 +1150,11 @@ label.field {
   padding: 10px 18px;
   box-shadow: var(--shadow-sm);
 }
+.room-age {
+  color: var(--color-primary);
+  font-weight: 500;
+  white-space: nowrap;
+}
 .addr-row {
   display: flex;
   align-items: center;
@@ -1197,6 +1210,13 @@ label.field {
 }
 .stage-btn:hover {
   background: rgba(16, 24, 40, 0.8);
+}
+.stage-btn.zoom-pct {
+  width: auto;
+  min-width: 52px;
+  padding: 0 8px;
+  font-size: 12px;
+  font-weight: 600;
 }
 
 /* ---- 提示条 ---- */

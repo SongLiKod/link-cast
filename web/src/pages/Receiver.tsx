@@ -2,7 +2,7 @@
  * 接收端页面（§8.1 Web 接收页 / FR-DC-04、FR-WEB-01/05、FR-AV-07、FR-REC、FR-CTRL）
  * 扫码或房间码加入 → 解码上屏 → 状态浮层、录制截图、请求控制、文件回传
  */
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState, type PointerEvent as ReactPointerEvent } from "react";
 import { webCapability, type Capability, type Peer, type RoomSummary } from "@linkcast/protocol";
 import { SignalingClient, type SignalStatus } from "../lib/signaling";
 import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSession";
@@ -87,6 +87,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [pausedBySender, setPausedBySender] = useState(false);
   const [inPip, setInPip] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
+
+  // ---- 观看缩放/平移（PPT 字太小 / 看不清细节时放大） ----
+  /** 仅用于按钮高亮与百分比显示；实际变换通过 ref 直接写 style，避免拖动时整页重渲染 */
+  const [zoom, setZoom] = useState(1);
+  const zoomRef = useRef(1);
+  const panRef = useRef({ x: 0, y: 0 });
+  const pointersRef = useRef(new Map<number, { x: number; y: number }>());
+  const pinchRef = useRef<{ dist: number; zoom: number } | null>(null);
+  const dragRef = useRef<{ x: number; y: number } | null>(null);
+  const zoomLabelRafRef = useRef(0);
 
   // ---- 引用 ----
   const signalRef = useRef<SignalingClient | null>(null);
@@ -541,13 +551,183 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }, 5000);
   }
 
-  function onStagePointerMove(): void {
+  function revealOnStageMove(): void {
     if (!isFs) return;
     const now = Date.now();
     if (now - lastMoveAtRef.current < 400) return;
     lastMoveAtRef.current = now;
     showControls();
   }
+
+  // ---- 观看缩放 / 平移 ----
+  /** 把缩放平移直接写到 <video> 的 transform（不触发整页重渲染，拖动更顺滑） */
+  function applyView(z: number, x: number, y: number): void {
+    const stage = stageRef.current;
+    const video = videoRef.current;
+    const nz = Math.min(6, Math.max(1, z));
+    let nx = x;
+    let ny = y;
+    if (nz <= 1.001) {
+      nx = 0;
+      ny = 0;
+    } else if (stage) {
+      // 按「实际画面尺寸」限制平移，避免拖出黑边（fit 模式下上下/左右有留白）
+      const cw = stage.clientWidth;
+      const ch = stage.clientHeight;
+      let contentW = cw;
+      let contentH = ch;
+      const vw = video?.videoWidth ?? 0;
+      const vh = video?.videoHeight ?? 0;
+      if (vw > 0 && vh > 0 && cw > 0 && ch > 0) {
+        const s = Math.min(cw / vw, ch / vh);
+        contentW = vw * s;
+        contentH = vh * s;
+      }
+      const maxX = Math.max(0, (contentW * nz - cw) / 2);
+      const maxY = Math.max(0, (contentH * nz - ch) / 2);
+      nx = Math.max(-maxX, Math.min(maxX, nx));
+      ny = Math.max(-maxY, Math.min(maxY, ny));
+    }
+    zoomRef.current = nz;
+    panRef.current = { x: nx, y: ny };
+    if (video) {
+      video.style.transformOrigin = "center center";
+      video.style.transform =
+        nz <= 1.001 && Math.abs(nx) < 0.5 && Math.abs(ny) < 0.5
+          ? ""
+          : `translate3d(${nx}px, ${ny}px, 0) scale(${nz})`;
+      video.style.willChange = nz > 1.001 ? "transform" : "";
+    }
+    if (zoomLabelRafRef.current) return;
+    zoomLabelRafRef.current = window.requestAnimationFrame(() => {
+      zoomLabelRafRef.current = 0;
+      setZoom(zoomRef.current);
+    });
+  }
+
+  function resetZoom(): void {
+    applyView(1, 0, 0);
+  }
+
+  /** 以某个屏幕点为中心缩放（不传坐标则以画面中心） */
+  function zoomBy(factor: number, clientX?: number, clientY?: number): void {
+    const oldZ = zoomRef.current;
+    const newZ = Math.min(6, Math.max(1, oldZ * factor));
+    if (Math.abs(newZ - oldZ) < 0.001) return;
+    let px = 0;
+    let py = 0;
+    const stage = stageRef.current;
+    if (stage && clientX !== undefined && clientY !== undefined) {
+      const r = stage.getBoundingClientRect();
+      px = clientX - (r.left + r.width / 2);
+      py = clientY - (r.top + r.height / 2);
+    }
+    const ratio = newZ / oldZ;
+    applyView(newZ, px - (px - panRef.current.x) * ratio, py - (py - panRef.current.y) * ratio);
+  }
+
+  function twoPointers(): [{ x: number; y: number }, { x: number; y: number }] {
+    const pts = [...pointersRef.current.values()];
+    return [pts[0]!, pts[1]!];
+  }
+
+  function onStagePointerDown(e: ReactPointerEvent<HTMLDivElement>): void {
+    showControls();
+    if ((e.target as HTMLElement).closest(".stage-actions, .dm-quick")) return;
+    // 已授予远程控制时，指针交给控制通道（拖拽=操作远端），不再缩放画面
+    if (ctrlGranted) return;
+    if (e.pointerType === "mouse" && e.button !== 0) return;
+    pointersRef.current.set(e.pointerId, { x: e.clientX, y: e.clientY });
+    if (pointersRef.current.size === 2) {
+      const [a, b] = twoPointers();
+      pinchRef.current = { dist: Math.hypot(a.x - b.x, a.y - b.y) || 1, zoom: zoomRef.current };
+      dragRef.current = null;
+      for (const id of pointersRef.current.keys()) {
+        try {
+          e.currentTarget.setPointerCapture(id);
+        } catch {
+          /* 部分浏览器不支持 */
+        }
+      }
+    } else if (pointersRef.current.size === 1 && zoomRef.current > 1.001) {
+      dragRef.current = { x: e.clientX, y: e.clientY };
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        /* 部分浏览器不支持 */
+      }
+    }
+  }
+
+  function onStagePointerMove(e: ReactPointerEvent<HTMLDivElement>): void {
+    revealOnStageMove();
+    if (ctrlGranted) return;
+    const p = pointersRef.current.get(e.pointerId);
+    if (p) {
+      p.x = e.clientX;
+      p.y = e.clientY;
+    }
+    if (pointersRef.current.size === 2 && pinchRef.current) {
+      const [a, b] = twoPointers();
+      const dist = Math.hypot(a.x - b.x, a.y - b.y) || 1;
+      const z = Math.min(6, Math.max(1, pinchRef.current.zoom * (dist / pinchRef.current.dist)));
+      const stage = stageRef.current;
+      let px = 0;
+      let py = 0;
+      if (stage) {
+        const r = stage.getBoundingClientRect();
+        px = (a.x + b.x) / 2 - (r.left + r.width / 2);
+        py = (a.y + b.y) / 2 - (r.top + r.height / 2);
+      }
+      const ratio = z / zoomRef.current;
+      applyView(z, px - (px - panRef.current.x) * ratio, py - (py - panRef.current.y) * ratio);
+    } else if (dragRef.current && pointersRef.current.size === 1) {
+      const dx = e.clientX - dragRef.current.x;
+      const dy = e.clientY - dragRef.current.y;
+      dragRef.current = { x: e.clientX, y: e.clientY };
+      applyView(zoomRef.current, panRef.current.x + dx, panRef.current.y + dy);
+    }
+  }
+
+  function onStagePointerUp(e: ReactPointerEvent<HTMLDivElement>): void {
+    pointersRef.current.delete(e.pointerId);
+    try {
+      e.currentTarget.releasePointerCapture(e.pointerId);
+    } catch {
+      /* noop */
+    }
+    if (pointersRef.current.size < 2) pinchRef.current = null;
+    if (pointersRef.current.size === 0) dragRef.current = null;
+    setZoom(zoomRef.current);
+  }
+
+  // 鼠标滚轮缩放（画面任意位置；按钮/输入条上不拦截）
+  useEffect(() => {
+    const stage = stageRef.current;
+    if (!stage) return;
+    const onWheel = (e: WheelEvent) => {
+      if (ctrlGranted) return;
+      if (!videoRef.current?.srcObject) return;
+      const target = e.target as HTMLElement | null;
+      if (target?.closest(".stage-actions, .dm-quick, .cast-overlay")) return;
+      e.preventDefault();
+      const factor = Math.exp(-e.deltaY * 0.0015);
+      zoomBy(factor, e.clientX, e.clientY);
+      if (isFs) showControls();
+    };
+    stage.addEventListener("wheel", onWheel, { passive: false });
+    return () => stage.removeEventListener("wheel", onWheel);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [isFs, ctrlGranted]);
+
+  // 画面断开时复位缩放
+  useEffect(() => {
+    if (!hasVideo) {
+      applyView(1, 0, 0);
+      setZoom(1);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [hasVideo]);
 
   // 全屏时把「显示控制按钮」的监听挂到 document：
   // 鼠标事件落在 <video>/弹幕层上也能收到；某些浏览器把全屏元素放到顶层图层后，
@@ -747,6 +927,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         case "p":
           e.preventDefault();
           void togglePip();
+          break;
+        case "+":
+        case "=":
+          e.preventDefault();
+          zoomBy(1.25);
+          break;
+        case "-":
+        case "_":
+          e.preventDefault();
+          zoomBy(0.8);
+          break;
+        case "0":
+          e.preventDefault();
+          resetZoom();
           break;
         case " ":
           e.preventDefault();
@@ -968,12 +1162,23 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         </div>
 
         <div
-          className={`viewer-stage ${isFs && !controlsVisible ? "controls-hidden" : ""}`}
+          className={`viewer-stage ${zoom > 1.001 ? "zoomed" : ""} ${isFs && !controlsVisible ? "controls-hidden" : ""}`}
           ref={stageRef}
-          onPointerDown={showControls}
+          onPointerDown={onStagePointerDown}
           onPointerMove={onStagePointerMove}
+          onPointerUp={onStagePointerUp}
+          onPointerCancel={onStagePointerUp}
           onDoubleClick={() => {
-            if (!ctrlGranted) void toggleFullscreen();
+            if (ctrlGranted) return;
+            if (zoomRef.current > 1.001) {
+              resetZoom();
+              return;
+            }
+            if (!isFs) {
+              void toggleFullscreen();
+              return;
+            }
+            applyView(2, 0, 0);
           }}
         >
           <CastCanvas
@@ -1071,6 +1276,43 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           )}
 
           <div className={`stage-actions ${isFs && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
+            {hasVideo && (
+              <>
+                <button
+                  className="stage-btn"
+                  title="缩小（也可在画面上滚动滚轮）"
+                  aria-label="缩小"
+                  onClick={() => {
+                    zoomBy(0.8);
+                    showControls();
+                  }}
+                >
+                  −
+                </button>
+                <button
+                  className={`stage-btn zoom-pct ${zoom > 1.001 ? "active" : ""}`}
+                  title="恢复原始大小（双击画面也可以）"
+                  aria-label="恢复原始大小"
+                  onClick={() => {
+                    resetZoom();
+                    showControls();
+                  }}
+                >
+                  {Math.round(zoom * 100)}%
+                </button>
+                <button
+                  className="stage-btn"
+                  title="放大（也可在画面上滚动滚轮 / 双指捏合）"
+                  aria-label="放大"
+                  onClick={() => {
+                    zoomBy(1.25);
+                    showControls();
+                  }}
+                >
+                  +
+                </button>
+              </>
+            )}
             {isFs && (
               <>
                 <button

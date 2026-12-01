@@ -6,7 +6,10 @@ import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.GradientDrawable
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.provider.Settings
+import android.text.TextUtils
 import android.view.Gravity
 import android.view.View
 import android.view.WindowManager
@@ -34,6 +37,12 @@ object CastOverlay {
 
     private var view: View? = null
     private var windowManager: WindowManager? = null
+
+    // ---- 悬浮弹幕（发送端在其他 App 里也能看到观众弹幕） ----
+    private var danmakuView: TextView? = null
+    private var danmakuWindowManager: WindowManager? = null
+    private val danmakuHandler = Handler(Looper.getMainLooper())
+    private val hideDanmakuRunnable = Runnable { hideDanmaku() }
 
     /** 只在每次投屏的第一次显示时写日志，避免自动恢复时刷屏 */
     @Volatile
@@ -181,8 +190,79 @@ object CastOverlay {
         }
     }
 
+    /**
+     * 悬浮弹幕：投屏时用户通常正在看别的 App，看不到 App 内的弹幕列表。
+     * 这里在屏幕底部短暂显示最新一条（5 秒后自动消失）。
+     *
+     * 注意：此悬浮窗**不加 FLAG_SECURE**，因此会出现在投屏画面里（观看端也能看到这一条）。
+     * 这是有意的取舍：加 FLAG_SECURE 虽然不会进画面，但观看端会看到一块黑条。
+     * 可在「投屏设置」里关闭。
+     */
+    @Synchronized
+    fun showDanmaku(ctx: Context, name: String, text: String) {
+        val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+        if (!p.getBoolean("danmakuOverlay", true)) return
+        if (!canDraw(ctx)) return
+        val app = ctx.applicationContext
+        val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        val density = app.resources.displayMetrics.density
+        fun dp(v: Int) = (v * density + 0.5f).toInt()
+
+        val tv = danmakuView ?: TextView(app).apply {
+            setTextColor(Color.WHITE)
+            textSize = 13f
+            maxLines = 3
+            ellipsize = TextUtils.TruncateAt.END
+            maxWidth = dp(340)
+            setPadding(dp(12), dp(7), dp(12), dp(7))
+            background = GradientDrawable().apply {
+                cornerRadius = dp(16).toFloat()
+                setColor(Color.parseColor("#CC000000"))
+            }
+        }.also { danmakuView = it }
+        tv.text = if (name.isBlank()) text else "$name：$text"
+
+        if (danmakuWindowManager == null) {
+            val params = WindowManager.LayoutParams(
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.WRAP_CONTENT,
+                WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+                WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                    WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE or
+                    WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+                PixelFormat.TRANSLUCENT,
+            ).apply {
+                gravity = Gravity.BOTTOM or Gravity.CENTER_HORIZONTAL
+                y = dp(96)
+            }
+            try {
+                wm.addView(tv, params)
+                danmakuWindowManager = wm
+            } catch (t: Throwable) {
+                CastEngine.logPublic("悬浮弹幕显示失败: ${t.message}（请检查悬浮窗权限）")
+                danmakuView = null
+                return
+            }
+        }
+        danmakuHandler.removeCallbacks(hideDanmakuRunnable)
+        danmakuHandler.postDelayed(hideDanmakuRunnable, 5000)
+    }
+
+    @Synchronized
+    fun hideDanmaku() {
+        danmakuHandler.removeCallbacks(hideDanmakuRunnable)
+        val wm = danmakuWindowManager
+        val v = danmakuView
+        danmakuWindowManager = null
+        danmakuView = null
+        if (wm != null && v != null) {
+            runCatching { wm.removeView(v) }
+        }
+    }
+
     @Synchronized
     fun hide() {
+        hideDanmaku()
         val wm = windowManager
         val v = view
         view = null

@@ -60,6 +60,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var tvCodec: TextView
     private lateinit var roomCard: android.view.View
     private lateinit var tvRoomCode: TextView
+    private lateinit var tvRoomAge: TextView
     private lateinit var ivQr: ImageView
     private lateinit var tvLink: TextView
     private lateinit var tvLog: TextView
@@ -168,6 +169,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvCodec = findViewById(R.id.tvCodec)
         roomCard = findViewById(R.id.roomCard)
         tvRoomCode = findViewById(R.id.tvRoomCode)
+        tvRoomAge = findViewById(R.id.tvRoomAge)
         ivQr = findViewById(R.id.ivQr)
         tvLink = findViewById(R.id.tvLink)
         tvLog = findViewById(R.id.tvLog)
@@ -252,6 +254,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 danmakuEnabled = CastEngine.danmakuEnabled()
                 renderDanmakuState()
                 renderQr(link)
+                startRoomAgeTicker()
             }
         }
     }
@@ -468,6 +471,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private fun dpToPx(v: Int): Int = (v * resources.displayMetrics.density + 0.5f).toInt()
 
     override fun onStop() {
+        stopRoomAgeTicker()
         CastEngine.setPreviewListener(null)
         if (CastEngine.listener === this) CastEngine.listener = null
         stopDiscovery()
@@ -754,7 +758,37 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         if (all.length > 1200) tvDanmakuFeed.text = all.takeLast(1200)
     }
 
+    /** 房间创建时长展示（每秒刷新） */
+    private val uiHandler = android.os.Handler(android.os.Looper.getMainLooper())
+    private val roomAgeTick = object : Runnable {
+        override fun run() {
+            val start = CastEngine.roomCreatedAt()
+            if (start <= 0L || !CastEngine.isRunning()) return
+            val s = ((System.currentTimeMillis() - start) / 1000).coerceAtLeast(0)
+            val h = s / 3600
+            val m = (s % 3600) / 60
+            val sec = s % 60
+            tvRoomAge.text = if (h > 0) {
+                "房间已创建 $h:${"%02d".format(m)}:${"%02d".format(sec)}"
+            } else {
+                "房间已创建 ${"%02d".format(m)}:${"%02d".format(sec)}"
+            }
+            uiHandler.postDelayed(this, 1000)
+        }
+    }
+
+    private fun startRoomAgeTicker() {
+        uiHandler.removeCallbacks(roomAgeTick)
+        uiHandler.post(roomAgeTick)
+    }
+
+    private fun stopRoomAgeTicker() {
+        uiHandler.removeCallbacks(roomAgeTick)
+        if (::tvRoomAge.isInitialized) tvRoomAge.text = ""
+    }
+
     private fun resetRoomUi() {
+        stopRoomAgeTicker()
         roomCard.visibility = android.view.View.GONE
         danmakuCard.visibility = android.view.View.GONE
         tvViewers.text = "观看端 0"
@@ -812,6 +846,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvSharingBanner.text = "● 正在共享屏幕 · 观看端 0"
         renderDanmakuState()
         renderQr(link)
+        startRoomAgeTicker()
         appendLog("房间就绪，等待观看端扫码…")
         Toast.makeText(this, "已开始共享屏幕", Toast.LENGTH_SHORT).show()
     }

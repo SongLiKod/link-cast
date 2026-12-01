@@ -101,6 +101,9 @@ object CastEngine {
     private var roomCode = ""
     private var roomQrToken = ""
     private var linkUrl = ""
+    /** 房间创建时间（服务端 createdAt；用于本机显示「已创建多久」） */
+    @Volatile
+    private var roomCreatedAt = 0L
     private var joinedOnce = false
     private var rejoinPending = false
     private var running = false
@@ -358,6 +361,7 @@ object CastEngine {
         rejoinPending = false
         roomCode = ""
         roomQrToken = ""
+        roomCreatedAt = 0L
         linkUrl = ""
 
         val micGranted = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
@@ -540,6 +544,7 @@ object CastEngine {
         eglBase = null
         roomCode = ""
         roomQrToken = ""
+        roomCreatedAt = 0L
         desiredRoomCode = ""
         danmakuEnabled = true
         joinedOnce = false
@@ -825,6 +830,7 @@ object CastEngine {
                     if (code.isNotEmpty() && code != roomCode) {
                         // 首次创建或断线后重建房间：刷新房间码/二维码
                         roomCode = code
+                        roomCreatedAt = room.optLong("createdAt", System.currentTimeMillis())
                         linkUrl = receiverLink(roomCode)
                         main.post { listener?.onRoomReady(roomCode, linkUrl) }
                         log("房间已创建：$roomCode")
@@ -954,7 +960,13 @@ object CastEngine {
             "danmaku.new" -> {
                 val name = payload.optString("deviceName", "观众")
                 val text = payload.optString("text")
-                if (text.isNotEmpty()) main.post { listener?.onDanmaku(name, text) }
+                if (text.isNotEmpty()) {
+                    main.post {
+                        listener?.onDanmaku(name, text)
+                        // 投屏时用户多半在别的 App 里，悬浮显示这条弹幕（可关闭）
+                        appCtx?.let { CastOverlay.showDanmaku(it, name, text) }
+                    }
+                }
             }
 
             "room.ended" -> {
@@ -1537,6 +1549,7 @@ object CastEngine {
 
     fun isRunning(): Boolean = running
     fun roomCode(): String = roomCode
+    fun roomCreatedAt(): Long = roomCreatedAt
     fun linkUrl(): String = linkUrl
     fun danmakuEnabled(): Boolean = danmakuEnabled
 }

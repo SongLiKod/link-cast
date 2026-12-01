@@ -67,7 +67,11 @@ class WebViewerActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
+            // 缩放交给接收页自己的双指手势处理，禁止 WebView 把双指当成页面缩放
             setSupportZoom(false)
+            builtInZoomControls = false
+            displayZoomControls = false
+            setTextZoom(100)
         }
         view.webChromeClient = object : WebChromeClient() {
             override fun onShowCustomView(v: View?, callback: CustomViewCallback?) {

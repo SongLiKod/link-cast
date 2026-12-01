@@ -178,6 +178,7 @@ export class Room {
       roomId: this.roomId,
       roomCode: this.roomCode,
       qrToken: this.qrToken,
+      createdAt: this.createdAt,
       expiresAt: this.expiresAt,
       mode: this.mode,
       state: this.stateValue,

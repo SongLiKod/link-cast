@@ -228,6 +228,21 @@ class SettingsActivity : AppCompatActivity() {
             hint("原理：只能靠 FLAG_SECURE 把窗口从录制里剔除，被剔除的区域一定是黑色。")
         }
 
+        // ---- 悬浮弹幕 ----
+        card(root, "悬浮弹幕（投屏时也能看到观众弹幕）") {
+            switchRow("danmakuOverlay", "在屏幕底部显示观众发来的最新弹幕") { checked ->
+                prefs.edit().putBoolean("danmakuOverlay", checked).apply()
+                if (checked && !CastOverlay.canDraw(this@SettingsActivity)) {
+                    CastOverlay.requestPermission(this@SettingsActivity)
+                }
+                if (!checked) CastOverlay.hideDanmaku()
+            }
+            hint(
+                "弹幕会在屏幕底部显示约 5 秒，需要悬浮窗权限。它没有加 FLAG_SECURE，所以也会出现在投屏画面里（观看端能看到这一条）。" +
+                    "下拉通知栏点「发弹幕」即可直接发送，不用切回 App。",
+            )
+        }
+
         // ---- 观看内核 ----
         card(root, "手机作为观看端时使用的内核") {
             radio(

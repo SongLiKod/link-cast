@@ -28,6 +28,8 @@ export interface RoomSummary {
   roomId: string;
   roomCode: string;
   qrToken: string;
+  /** 房间创建时间（毫秒时间戳），用于展示「已创建多久」 */
+  createdAt: number;
   expiresAt: number;
   mode: RoomMode;
   state: RoomState;

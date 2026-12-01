@@ -6,13 +6,19 @@ import android.content.Intent
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.os.SystemClock
 import android.text.InputType
 import android.util.Log
+import android.view.GestureDetector
+import android.view.Gravity
+import android.view.MotionEvent
+import android.view.ScaleGestureDetector
 import android.view.SurfaceHolder
 import android.view.View
 import android.view.WindowManager
 import android.widget.Button
 import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.OnBackPressedCallback
@@ -58,6 +64,13 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
     private var joinCode: String? = null
     private var joinToken: String? = null
     private var webHintShown = false
+
+    // ---- 画面缩放/平移（PPT 字太小、看不清细节时放大） ----
+    /** 1 = 原始大小；最大 5x */
+    private var zoom = 1f
+    private var panX = 0f
+    private var panY = 0f
+    private var lastZoomApplyAt = 0L
 
     /** 渲染器实际收到的帧数：用于区分“没有视频数据”和“有数据但没画出来” */
     @Volatile
@@ -274,6 +287,90 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
             intent.getStringExtra(EXTRA_DEVICE_NAME) ?: "Android 观看端",
         )
         hideSystemBars()
+        setupZoomGestures()
+    }
+
+    /**
+     * 双指捏合 / 双击放大 / 单指拖动平移（原生内核）。
+     * 用的是「放大渲染器布局尺寸」而不是 View 的 scale 属性：
+     * SurfaceView 的画面在独立 surface 上，scaleX/scaleY 不会作用到画面本身。
+     */
+    private fun setupZoomGestures() {
+        val scale = ScaleGestureDetector(
+            this,
+            object : ScaleGestureDetector.SimpleOnScaleGestureListener() {
+                override fun onScale(detector: ScaleGestureDetector): Boolean {
+                    zoom = (zoom * detector.scaleFactor).coerceIn(1f, 5f)
+                    if (zoom <= 1.001f) {
+                        panX = 0f
+                        panY = 0f
+                    }
+                    applyZoom(false)
+                    return true
+                }
+
+                override fun onScaleEnd(detector: ScaleGestureDetector) {
+                    applyZoom(true)
+                }
+            },
+        )
+        val gestures = GestureDetector(
+            this,
+            object : GestureDetector.SimpleOnGestureListener() {
+                override fun onDown(e: MotionEvent): Boolean = true
+
+                override fun onDoubleTap(e: MotionEvent): Boolean {
+                    zoom = if (zoom > 1.2f) 1f else 2.5f
+                    panX = 0f
+                    panY = 0f
+                    applyZoom(true)
+                    Toast.makeText(
+                        this@ViewerActivity,
+                        if (zoom > 1f) "已放大 ${zoom}x（拖动画面查看细节）" else "已恢复原始大小",
+                        Toast.LENGTH_SHORT,
+                    ).show()
+                    return true
+                }
+
+                override fun onScroll(e1: MotionEvent?, e2: MotionEvent, distanceX: Float, distanceY: Float): Boolean {
+                    if (zoom <= 1.001f || scale.isInProgress) return false
+                    panX -= distanceX
+                    panY -= distanceY
+                    applyZoom(false)
+                    return true
+                }
+            },
+        )
+        renderer.setOnTouchListener { _, e ->
+            scale.onTouchEvent(e)
+            gestures.onTouchEvent(e)
+            true
+        }
+    }
+
+    private fun applyZoom(force: Boolean) {
+        val parent = renderer.parent as? View ?: return
+        val pw = parent.width
+        val ph = parent.height
+        if (pw <= 0 || ph <= 0) return
+        val now = SystemClock.uptimeMillis()
+        if (!force && now - lastZoomApplyAt < 60) return
+        lastZoomApplyAt = now
+        val z = zoom.coerceIn(1f, 5f)
+        zoom = z
+        val w = (pw * z).toInt().coerceAtLeast(pw)
+        val h = (ph * z).toInt().coerceAtLeast(ph)
+        val maxX = ((w - pw) / 2f).coerceAtLeast(0f)
+        val maxY = ((h - ph) / 2f).coerceAtLeast(0f)
+        panX = panX.coerceIn(-maxX, maxX)
+        panY = panY.coerceIn(-maxY, maxY)
+        val lp = renderer.layoutParams as? FrameLayout.LayoutParams ?: FrameLayout.LayoutParams(w, h)
+        lp.width = w
+        lp.height = h
+        lp.gravity = Gravity.TOP or Gravity.START
+        lp.leftMargin = ((pw - w) / 2f + panX).toInt()
+        lp.topMargin = ((ph - h) / 2f + panY).toInt()
+        renderer.layoutParams = lp
     }
 
     override fun onWindowFocusChanged(hasFocus: Boolean) {
@@ -286,6 +383,16 @@ class ViewerActivity : AppCompatActivity(), ViewerEngine.Listener {
         hideSystemBars()
         // 回到前台：Surface 可能刚重建，补挂一次渲染器
         if (track != null && renderedFrames == 0) reattachSink()
+    }
+
+    override fun onConfigurationChanged(newConfig: android.content.res.Configuration) {
+        super.onConfigurationChanged(newConfig)
+        // 旋转后父容器尺寸变了：重置缩放，按新尺寸重新应用
+        zoom = 1f
+        panX = 0f
+        panY = 0f
+        renderer.post { applyZoom(true) }
+        hideSystemBars()
     }
 
     private fun hideSystemBars() {
