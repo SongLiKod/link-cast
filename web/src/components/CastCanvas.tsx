@@ -37,7 +37,7 @@ export const CastCanvas = forwardRef<HTMLVideoElement, Props>(function CastCanva
           <span>{placeholder}</span>
         </div>
       )}
-      {hasVideo && overlay ? <div className="cast-overlay">{overlay}</div> : null}
+      {overlay ? <div className="cast-overlay">{overlay}</div> : null}
     </div>
   );
 });

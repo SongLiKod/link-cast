@@ -34,6 +34,9 @@ interface Link {
 
 const selfId = getViewerDeviceId();
 
+/** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
+const WEB_BUILD = "web-2026-12-01-4";
+
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
   typeof navigator !== "undefined" &&
@@ -1186,6 +1189,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         <div className="card-title">
           观看 {room ? `房间 ${room.roomCode}` : ""}
           <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
+          <span className="tag" title="页面构建版本（排障用）">{WEB_BUILD}</span>
           {hasAudio ? (
             <span className={`tag ${muted ? "warning" : "success"}`}>
               {muted ? "有系统声音 · 点「开启声音」" : "🔊 系统声音播放中"}
@@ -1358,11 +1362,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           )}
 
           <div className={`stage-actions ${fsUi && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
-            {hasVideo && (
-              <>
-                <button
-                  className="stage-btn"
-                  title="缩小（也可在画面上滚动滚轮）"
+            <button
+              className="stage-btn"
+              title="缩小（也可在画面上滚动滚轮）"
                   aria-label="缩小"
                   onClick={() => {
                     zoomBy(0.8);
@@ -1393,10 +1395,6 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                 >
                   +
                 </button>
-              </>
-            )}
-            {hasVideo && (
-              <>
                 <button
                   className={`stage-btn ${dmBarOpen ? "active" : ""}`}
                   disabled={!danmakuOn}
@@ -1460,8 +1458,6 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                 >
                   横
                 </button>
-              </>
-            )}
             <button
               className={`stage-btn ${inPip ? "active" : ""}`}
               title={inPip ? "退出画中画" : "画中画（边看边做别的）"}
