@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-01-7";
+const WEB_BUILD = "web-2026-12-01-8";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -913,24 +913,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       return;
     }
 
-    // 进入全屏：先启用 CSS 伪全屏（视频和按钮始终在同一层，最能保证按钮可见），
-    // 再尽力请求浏览器原生全屏（成功就顺带隐藏地址栏；失败也不影响按钮）。
+    // 进入全屏：只使用页面伪全屏（不请求浏览器原生全屏）。
+    // 原因：Chrome/Windows 的原生全屏 + 硬件视频覆盖层会把页面控制条盖住，
+    // 只剩浏览器顶部边缘的退出 ×。伪全屏下视频和控制条永远在同一层。
+    // 需要彻底隐藏浏览器地址栏时，用户可以按 F11。
     setPseudoFs(true);
     setControlsVisible(true);
-    try {
-      if (stage?.requestFullscreen) {
-        await stage.requestFullscreen({ navigationUI: "hide" });
-        nativeFsRef.current = true;
-        return;
-      }
-      if (stage?.webkitRequestFullscreen) {
-        await stage.webkitRequestFullscreen();
-        nativeFsRef.current = true;
-        return;
-      }
-    } catch {
-      // 原生全屏被浏览器拒绝也没关系：CSS 伪全屏已经生效，按钮/状态仍然可见。
-    }
+    nativeFsRef.current = false;
   }
 
   function toggleDanmakuShow(): void {
