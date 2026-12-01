@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-01-6";
+const WEB_BUILD = "web-2026-12-01-7";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -498,13 +498,14 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const fsEl = (): Element | null => doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
     const sync = () => {
       const el = fsEl();
-      // 如果浏览器把 <video> 单独全屏（双击/右键菜单等），页面的控制层不在全屏图层里，
-      // 会出现「全屏后看不到任何按钮」。这里自动退出，并提示用页面右上角的全屏按钮。
+      // 浏览器把 <video> 单独全屏（双击/右键/浏览器手势）时，页面控制层不在全屏图层里。
+      // 不要只是退出：直接切换到页面伪全屏，让视频和控制条留在同一层。
       if (el && el === videoRef.current && !IS_IOS) {
+        setPseudoFs(true);
+        setIsFs(false);
         if (doc.exitFullscreen) void doc.exitFullscreen().catch(() => undefined);
         else doc.webkitExitFullscreen?.();
-        setIsFs(false);
-        toast("已退出视频全屏：请点右上角「全屏」按钮，才能显示控制按钮", "info");
+        toast("已切换到页面全屏（控制按钮保持可用）", "info");
         return;
       }
       setIsFs(!!el && (el === stageRef.current || (stageRef.current?.contains(el) ?? false)));
@@ -537,6 +538,39 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
     window.addEventListener("linkcast:pseudo-fullscreen", onPseudo as EventListener);
     return () => window.removeEventListener("linkcast:pseudo-fullscreen", onPseudo as EventListener);
+  }, []);
+
+  // 任何「把 <video> 单独全屏」的入口（JS 调用、原生/右键/双击）都重定向到页面伪全屏，
+  // 避免视频进入独立图层后把控制条盖住。
+  useEffect(() => {
+    const video = videoRef.current as (HTMLVideoElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+      webkitEnterFullscreen?: () => void;
+    }) | null;
+    if (!video) return;
+    const redirect = (e?: Event): Promise<void> => {
+      e?.preventDefault();
+      return toggleFullscreen();
+    };
+    const saved: Array<[string, unknown]> = [];
+    for (const key of ["requestFullscreen", "webkitRequestFullscreen", "webkitEnterFullscreen"]) {
+      try {
+        saved.push([key, (video as unknown as Record<string, unknown>)[key]]);
+        Object.defineProperty(video, key, { configurable: true, writable: true, value: redirect });
+      } catch {
+        /* 某些浏览器不允许覆盖 */
+      }
+    }
+    return () => {
+      for (const [key, value] of saved) {
+        try {
+          Object.defineProperty(video, key, { configurable: true, writable: true, value });
+        } catch {
+          /* ignore */
+        }
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // 手机浏览器进入全屏/横竖屏切换后，浏览器可能暂停 video；主动恢复播放，避免“黑屏像断开”
