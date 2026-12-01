@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-01-4";
+const WEB_BUILD = "web-2026-12-01-5";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -124,6 +124,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const remoteIdRef = useRef<string | null>(null);
   const mutedRef = useRef(true);
   const hideControlsTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 是否成功进入过浏览器原生全屏（用于 Esc 退出时同步清理伪全屏） */
+  const nativeFsRef = useRef(false);
   const lastMoveAtRef = useRef(0);
   const dmBarOpenRef = useRef(false);
   const dmInputRef = useRef<HTMLInputElement | null>(null);
@@ -506,6 +508,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         return;
       }
       setIsFs(!!el && (el === stageRef.current || (stageRef.current?.contains(el) ?? false)));
+      // 浏览器原生全屏被 Esc 退出时，同步退出伪全屏，避免画面还固定在整屏
+      if (!el && nativeFsRef.current) {
+        nativeFsRef.current = false;
+        setPseudoFs(false);
+      }
     };
     document.addEventListener("fullscreenchange", sync);
     document.addEventListener("webkitfullscreenchange", sync as EventListener);
@@ -847,40 +854,48 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
     type FsStage = HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void };
     const stage = stageRef.current as FsStage | null;
-    const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     const doc = document as FsDoc;
-    try {
-      // 安卓网页内核的「⛶」伪全屏：移除注入的 CSS 即可退出
-      if (pseudoFs) {
-        document.getElementById("lc-fullscreen-style")?.remove();
-        setPseudoFs(false);
-        setControlsVisible(true);
-        return;
+    const nativeOnStage = doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage;
+
+    // 退出全屏：原生全屏和 CSS 伪全屏一起退出
+    if (pseudoFs || nativeOnStage) {
+      document.getElementById("lc-fullscreen-style")?.remove();
+      nativeFsRef.current = false;
+      setPseudoFs(false);
+      const so = window.screen?.orientation as (ScreenOrientation & { unlock?: () => void }) | undefined;
+      try {
+        so?.unlock?.();
+      } catch {
+        /* 部分浏览器不支持 unlock */
       }
-      if (doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage) {
-        const so = window.screen?.orientation as (ScreenOrientation & { unlock?: () => void }) | undefined;
-        try {
-          so?.unlock?.();
-        } catch {
-          /* 部分浏览器不支持 unlock */
-        }
-        window.LinkCastAndroid?.unlockOrientation?.();
-        if (doc.exitFullscreen) await doc.exitFullscreen();
+      window.LinkCastAndroid?.unlockOrientation?.();
+      try {
+        if (doc.exitFullscreen && doc.fullscreenElement) await doc.exitFullscreen();
         else doc.webkitExitFullscreen?.();
-        return;
+      } catch {
+        /* 已经退出 */
       }
+      setControlsVisible(true);
+      return;
+    }
+
+    // 进入全屏：先启用 CSS 伪全屏（视频和按钮始终在同一层，最能保证按钮可见），
+    // 再尽力请求浏览器原生全屏（成功就顺带隐藏地址栏；失败也不影响按钮）。
+    setPseudoFs(true);
+    setControlsVisible(true);
+    try {
       if (stage?.requestFullscreen) {
         await stage.requestFullscreen({ navigationUI: "hide" });
+        nativeFsRef.current = true;
         return;
       }
       if (stage?.webkitRequestFullscreen) {
         await stage.webkitRequestFullscreen();
+        nativeFsRef.current = true;
         return;
       }
-      // iOS Safari 不支持元素全屏，退化为系统视频全屏
-      video?.webkitEnterFullscreen?.();
     } catch {
-      toast("当前浏览器不支持全屏", "warning");
+      // 原生全屏被浏览器拒绝也没关系：CSS 伪全屏已经生效，按钮/状态仍然可见。
     }
   }
 
@@ -1245,7 +1260,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         </div>
 
         <div
-          className={`viewer-stage ${zoom > 1.001 ? "zoomed" : ""} ${fsUi && !controlsVisible ? "controls-hidden" : ""}`}
+          className={`viewer-stage ${pseudoFs ? "pseudo-fullscreen" : ""} ${zoom > 1.001 ? "zoomed" : ""} ${fsUi && !controlsVisible ? "controls-hidden" : ""}`}
           ref={stageRef}
           onPointerDown={onStagePointerDown}
           onPointerMove={onStagePointerMove}
