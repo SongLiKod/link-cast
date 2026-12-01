@@ -179,7 +179,11 @@ class WebViewerActivity : AppCompatActivity() {
             (function(){
               var id='lc-fullscreen-style';
               var s=document.getElementById(id);
-              if(s){ s.remove(); return 'off'; }
+              if(s){
+                s.remove();
+                try{ window.dispatchEvent(new CustomEvent('linkcast:pseudo-fullscreen',{detail:{on:false}})); }catch(e){}
+                return 'off';
+              }
               s=document.createElement('style'); s.id=id;
               s.textContent=
                 '.viewer-stage{position:fixed!important;left:0!important;top:0!important;'+
@@ -190,6 +194,7 @@ class WebViewerActivity : AppCompatActivity() {
                 '.viewer-stage .cast-canvas video{width:100%!important;height:100%!important;'+
                 'max-height:none!important;object-fit:contain!important;background:#000!important}';
               (document.head||document.documentElement).appendChild(s);
+              try{ window.dispatchEvent(new CustomEvent('linkcast:pseudo-fullscreen',{detail:{on:true}})); }catch(e){}
               return 'on';
             })()
         """.trimIndent()

@@ -34,6 +34,12 @@ interface Link {
 
 const selfId = getViewerDeviceId();
 
+/** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
+const IS_IOS =
+  typeof navigator !== "undefined" &&
+  (/iPad|iPhone|iPod/.test(navigator.userAgent) ||
+    (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1));
+
 declare global {
   interface Window {
     /** Android 网页内核（WebView）注入的方向控制桥 */
@@ -68,6 +74,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [ctrlActive, setCtrlActive] = useState(false);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [isFs, setIsFs] = useState(false);
+  /** 安卓网页内核「⛶」用 CSS 铺满的伪全屏（不走 DOM Fullscreen API） */
+  const [pseudoFs, setPseudoFs] = useState(false);
   const [controlsVisible, setControlsVisible] = useState(true);
   const [orientation, setOrientation] = useState<"portrait" | "landscape">(() =>
     typeof window === "undefined" || window.innerHeight > window.innerWidth ? "portrait" : "landscape",
@@ -120,6 +128,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
 
   const roomPeers = room?.peers ?? [];
   const others = roomPeers.filter((p) => p.deviceId !== selfId);
+  /** 任何形式的全屏（标准/webkit/安卓 CSS 伪全屏）都按全屏 UI 处理 */
+  const fsUi = isFs || pseudoFs;
   const senderPeer: Peer | undefined = useMemo(
     () => others.find((p) => p.role === "sender" || p.role === "both"),
     [others],
@@ -481,7 +491,15 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const fsEl = (): Element | null => doc.fullscreenElement ?? doc.webkitFullscreenElement ?? null;
     const sync = () => {
       const el = fsEl();
-      // 标准全屏、webkit 全屏、以及全屏元素在舞台内部（视频元素全屏）都算全屏
+      // 如果浏览器把 <video> 单独全屏（双击/右键菜单等），页面的控制层不在全屏图层里，
+      // 会出现「全屏后看不到任何按钮」。这里自动退出，并提示用页面右上角的全屏按钮。
+      if (el && el === videoRef.current && !IS_IOS) {
+        if (doc.exitFullscreen) void doc.exitFullscreen().catch(() => undefined);
+        else doc.webkitExitFullscreen?.();
+        setIsFs(false);
+        toast("已退出视频全屏：请点右上角「全屏」按钮，才能显示控制按钮", "info");
+        return;
+      }
       setIsFs(!!el && (el === stageRef.current || (stageRef.current?.contains(el) ?? false)));
     };
     document.addEventListener("fullscreenchange", sync);
@@ -497,13 +515,25 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
   }, []);
 
+  // 安卓网页内核的「⛶」按钮用 CSS 铺满画面（不是 DOM Fullscreen），
+  // 通过自定义事件通知页面进入/退出「伪全屏」，这样控制按钮、自动隐藏逻辑保持一致。
+  useEffect(() => {
+    const onPseudo = (e: Event) => {
+      const on = Boolean((e as CustomEvent<{ on?: boolean }>).detail?.on);
+      setPseudoFs(on);
+      if (!on) document.getElementById("lc-fullscreen-style")?.remove();
+    };
+    window.addEventListener("linkcast:pseudo-fullscreen", onPseudo as EventListener);
+    return () => window.removeEventListener("linkcast:pseudo-fullscreen", onPseudo as EventListener);
+  }, []);
+
   // 手机浏览器进入全屏/横竖屏切换后，浏览器可能暂停 video；主动恢复播放，避免“黑屏像断开”
   useEffect(() => {
     const resume = () => {
       const video = videoRef.current;
       if (video && video.srcObject && video.paused) void video.play().catch(() => undefined);
     };
-    if (isFs) resume();
+    if (fsUi) resume();
     document.addEventListener("visibilitychange", resume);
     window.addEventListener("resize", resume);
     window.addEventListener("orientationchange", resume);
@@ -512,7 +542,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       window.removeEventListener("resize", resume);
       window.removeEventListener("orientationchange", resume);
     };
-  }, [isFs]);
+  }, [fsUi]);
 
   // 记录屏幕方向（手机旋转/锁定后更新按钮高亮）
   useEffect(() => {
@@ -532,7 +562,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
     hideControlsTimerRef.current = null;
     setControlsVisible(true);
-    if (isFs) {
+    if (fsUi) {
       hideControlsTimerRef.current = setTimeout(() => {
         if (!dmBarOpenRef.current) setControlsVisible(false);
       }, 5000);
@@ -541,15 +571,15 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
       hideControlsTimerRef.current = null;
     };
-  }, [isFs]);
+  }, [fsUi]);
 
   // 退出全屏 / 房主关闭弹幕时收起快捷输入条
   useEffect(() => {
     dmBarOpenRef.current = dmBarOpen;
-    if (dmBarOpen && (!isFs || !danmakuOn)) {
+    if (dmBarOpen && (!fsUi || !danmakuOn)) {
       setDmBarOpen(false);
     }
-  }, [dmBarOpen, isFs, danmakuOn]);
+  }, [dmBarOpen, fsUi, danmakuOn]);
 
   useEffect(() => {
     return () => {
@@ -558,16 +588,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }, []);
 
   function showControls(): void {
-    if (!isFs) return;
     setControlsVisible(true);
     if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
+    hideControlsTimerRef.current = null;
+    // 非全屏保持常显；只有全屏才自动隐藏
+    if (!fsUi) return;
     hideControlsTimerRef.current = setTimeout(() => {
       if (!dmBarOpenRef.current) setControlsVisible(false);
     }, 5000);
   }
 
   function revealOnStageMove(): void {
-    if (!isFs) return;
     const now = Date.now();
     if (now - lastMoveAtRef.current < 400) return;
     lastMoveAtRef.current = now;
@@ -728,12 +759,12 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       e.preventDefault();
       const factor = Math.exp(-e.deltaY * 0.0015);
       zoomBy(factor, e.clientX, e.clientY);
-      if (isFs) showControls();
+      if (fsUi) showControls();
     };
     stage.addEventListener("wheel", onWheel, { passive: false });
     return () => stage.removeEventListener("wheel", onWheel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [isFs, ctrlGranted]);
+  }, [fsUi, ctrlGranted]);
 
   // 画面断开时复位缩放
   useEffect(() => {
@@ -744,21 +775,19 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [hasVideo]);
 
-  // 全屏时把「显示控制按钮」的监听挂到 document：
+  // 把「显示控制按钮」的监听挂到 document：
   // 鼠标事件落在 <video>/弹幕层上也能收到；某些浏览器把全屏元素放到顶层图层后，
   // 只挂在容器上的 pointermove 会偶发收不到，这里做一层兜底。
+  // 非全屏也挂上（showControls 在非全屏不会安排隐藏），这样 F11/伪全屏等
+  // 识别不到标准 fullscreenElement 的情况，移动鼠标也一定能把按钮叫出来。
   useEffect(() => {
-    if (!isFs) return;
+    if (typeof document === "undefined") return;
     let last = 0;
     const reveal = () => {
       const now = Date.now();
-      if (now - last < 300) return;
+      if (now - last < 250) return;
       last = now;
-      setControlsVisible(true);
-      if (hideControlsTimerRef.current) clearTimeout(hideControlsTimerRef.current);
-      hideControlsTimerRef.current = setTimeout(() => {
-        if (!dmBarOpenRef.current) setControlsVisible(false);
-      }, 5000);
+      showControls();
     };
     document.addEventListener("pointermove", reveal, { passive: true });
     document.addEventListener("mousemove", reveal, { passive: true });
@@ -770,7 +799,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       document.removeEventListener("pointerdown", reveal);
       document.removeEventListener("touchstart", reveal);
     };
-  }, [isFs]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [fsUi]);
 
   async function rotateTo(target: "portrait" | "landscape"): Promise<void> {
     const so = window.screen?.orientation as (ScreenOrientation & { lock?: (orientation: string) => Promise<void> }) | undefined;
@@ -808,6 +838,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const video = videoRef.current as (HTMLVideoElement & { webkitEnterFullscreen?: () => void }) | null;
     const doc = document as FsDoc;
     try {
+      // 安卓网页内核的「⛶」伪全屏：移除注入的 CSS 即可退出
+      if (pseudoFs) {
+        document.getElementById("lc-fullscreen-style")?.remove();
+        setPseudoFs(false);
+        setControlsVisible(true);
+        return;
+      }
       if (doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage) {
         const so = window.screen?.orientation as (ScreenOrientation & { unlock?: () => void }) | undefined;
         try {
@@ -942,7 +979,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           break;
         case "d":
           e.preventDefault();
-          if (isFs) {
+          if (fsUi) {
             if (dmBarOpen) closeDanmakuBar();
             else openDanmakuBar();
           } else {
@@ -984,7 +1021,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
-  }, [isFs, dmBarOpen, muted]);
+  }, [fsUi, dmBarOpen, muted]);
 
   // ---- 录制 / 截图 / 文件 ----
 
@@ -1164,8 +1201,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           <button className="btn btn-sm" onClick={() => void toggleRecord()}>
             {rec.recording ? "■ 停止录制" : "● 录制"}
           </button>
-          <button className={`btn btn-sm ${isFs ? "btn-primary" : ""}`} onClick={() => void toggleFullscreen()}>
-            {isFs ? "✕ 退出全屏" : "⛶ 全屏"}
+          <button className={`btn btn-sm ${fsUi ? "btn-primary" : ""}`} onClick={() => void toggleFullscreen()}>
+            {fsUi ? "✕ 退出全屏" : "⛶ 全屏"}
           </button>
           <button
             className="btn btn-sm"
@@ -1188,19 +1225,22 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         </div>
 
         <div
-          className={`viewer-stage ${zoom > 1.001 ? "zoomed" : ""} ${isFs && !controlsVisible ? "controls-hidden" : ""}`}
+          className={`viewer-stage ${zoom > 1.001 ? "zoomed" : ""} ${fsUi && !controlsVisible ? "controls-hidden" : ""}`}
           ref={stageRef}
           onPointerDown={onStagePointerDown}
           onPointerMove={onStagePointerMove}
           onPointerUp={onStagePointerUp}
           onPointerCancel={onStagePointerUp}
-          onDoubleClick={() => {
+          onDoubleClick={(e) => {
+            // 阻止浏览器把 <video> 双击当成原生视频全屏（那样页面按钮会被全屏图层盖住）
+            e.preventDefault();
+            e.stopPropagation();
             if (ctrlGranted) return;
             if (zoomRef.current > 1.001) {
               resetZoom();
               return;
             }
-            if (!isFs) {
+            if (!fsUi) {
               void toggleFullscreen();
               return;
             }
@@ -1242,7 +1282,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           )}
 
           {/* 全屏快捷弹幕：小胶囊输入条，10 秒无操作自动收起 */}
-          {isFs && dmBarOpen && (
+          {dmBarOpen && (
             <div
               className="dm-quick"
               onPointerDown={(e) => e.stopPropagation()}
@@ -1301,7 +1341,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             </div>
           )}
 
-          <div className={`stage-actions ${isFs && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
+          <div className={`stage-actions ${fsUi && !controlsVisible ? "is-hidden" : ""}`} onDoubleClick={(e) => e.stopPropagation()}>
             {hasVideo && (
               <>
                 <button
@@ -1339,7 +1379,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                 </button>
               </>
             )}
-            {isFs && (
+            {hasVideo && (
               <>
                 <button
                   className={`stage-btn ${dmBarOpen ? "active" : ""}`}
@@ -1419,11 +1459,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             </button>
             <button
               className="stage-btn"
-              title={isFs ? "退出全屏" : "全屏观看"}
-              aria-label={isFs ? "退出全屏" : "全屏观看"}
+              title={fsUi ? "退出全屏" : "全屏观看"}
+              aria-label={fsUi ? "退出全屏" : "全屏观看"}
               onClick={() => void toggleFullscreen()}
             >
-              {isFs ? "✕" : "⛶"}
+              {fsUi ? "✕" : "⛶"}
             </button>
           </div>
         </div>

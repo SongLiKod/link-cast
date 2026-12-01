@@ -255,6 +255,10 @@ label.field {
   max-height: 70vh;
   display: block;
   background: var(--bg-canvas);
+  /* 让指针事件落在画布/舞台上：避免浏览器把 <video> 的双击/右键当成原生视频全屏，
+     那样页面里的控制按钮会被全屏图层盖住（表现为全屏后看不到任何按钮）。 */
+  pointer-events: none;
+  user-select: none;
 }
 .cast-canvas.fit video {
   object-fit: contain;
@@ -503,7 +507,10 @@ hr.sep {
   top: max(8px, env(safe-area-inset-top));
   right: max(8px, env(safe-area-inset-right));
   display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
   gap: 6px;
+  max-width: calc(100% - 16px);
   z-index: 3;
 }
 .viewer-stage:fullscreen .cast-overlay {
