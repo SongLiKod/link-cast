@@ -249,6 +249,16 @@ label.field {
   align-items: center;
   justify-content: center;
 }
+.cast-canvas::after {
+  /* 极淡的一层（1% 黑）覆盖在视频上：强制 Chrome 不再把 <video> 提升为独立硬件覆盖层，
+     这样原生全屏时右侧/底部的 DOM 控制条不会被视频表面盖住。 */
+  content: "";
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  background: rgba(0, 0, 0, 0.01);
+}
 .cast-canvas video {
   width: 100%;
   height: 100%;
@@ -259,6 +269,8 @@ label.field {
      那样页面里的控制按钮会被全屏图层盖住（表现为全屏后看不到任何按钮）。 */
   pointer-events: none;
   user-select: none;
+  /* 促使视频进入普通合成路径，原生全屏时 DOM 控制条能叠加在上面 */
+  transform: translateZ(0);
 }
 .cast-canvas.fit video {
   object-fit: contain;

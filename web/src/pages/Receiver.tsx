@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-01-8";
+const WEB_BUILD = "web-2026-12-01-9";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -889,6 +889,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     type FsStage = HTMLDivElement & { webkitRequestFullscreen?: () => Promise<void> | void };
     const stage = stageRef.current as FsStage | null;
     const doc = document as FsDoc;
+    type FsRoot = HTMLElement & { webkitRequestFullscreen?: () => Promise<void> | void };
+    const root = document.documentElement as FsRoot;
     const nativeOnStage = doc.fullscreenElement === stage || doc.webkitFullscreenElement === stage;
 
     // 退出全屏：原生全屏和 CSS 伪全屏一起退出
@@ -913,13 +915,25 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       return;
     }
 
-    // 进入全屏：只使用页面伪全屏（不请求浏览器原生全屏）。
-    // 原因：Chrome/Windows 的原生全屏 + 硬件视频覆盖层会把页面控制条盖住，
-    // 只剩浏览器顶部边缘的退出 ×。伪全屏下视频和控制条永远在同一层。
-    // 需要彻底隐藏浏览器地址栏时，用户可以按 F11。
+    // 进入全屏：先启用页面伪全屏（保证按钮和视频同层），再对 documentElement 请求原生全屏。
+    // 用 documentElement 而不是 stage：整页全屏不会触发“视频/媒体全屏”优化，
+    // 页面的控制条更容易叠加在视频之上。
     setPseudoFs(true);
     setControlsVisible(true);
-    nativeFsRef.current = false;
+    try {
+      if (root.requestFullscreen) {
+        await root.requestFullscreen({ navigationUI: "hide" });
+        nativeFsRef.current = true;
+        return;
+      }
+      if (root.webkitRequestFullscreen) {
+        await root.webkitRequestFullscreen();
+        nativeFsRef.current = true;
+        return;
+      }
+    } catch {
+      // 原生全屏被拒绝：CSS 伪全屏已经生效，按钮/状态仍然可见
+    }
   }
 
   function toggleDanmakuShow(): void {
