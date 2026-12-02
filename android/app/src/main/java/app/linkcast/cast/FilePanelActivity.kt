@@ -28,6 +28,7 @@ import org.json.JSONObject
 class FilePanelActivity : AppCompatActivity() {
 
     private lateinit var root: LinearLayout
+    private lateinit var scroll: ScrollView
     private lateinit var selectedFileText: TextView
     private lateinit var recipientsBox: LinearLayout
     private lateinit var permissionBox: LinearLayout
@@ -36,6 +37,7 @@ class FilePanelActivity : AppCompatActivity() {
     private lateinit var sendButton: Button
 
     private var pendingUri: Uri? = null
+    private var forwardingFile: CastEngine.ReceivedFileInfo? = null
     private val checkedIds = linkedSetOf<String>()
     private var recipientSignature = ""
 
@@ -50,6 +52,7 @@ class FilePanelActivity : AppCompatActivity() {
     private val pickFile = registerForActivityResult(ActivityResultContracts.OpenDocument()) { uri ->
         if (uri != null) {
             pendingUri = uri
+            forwardingFile = null
             renderSelectedFile()
             try {
                 contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
@@ -66,7 +69,7 @@ class FilePanelActivity : AppCompatActivity() {
             return
         }
         title = "文件传输"
-        val scroll = ScrollView(this)
+        scroll = ScrollView(this)
         root = LinearLayout(this).apply {
             orientation = LinearLayout.VERTICAL
             setPadding(dp(16), dp(12), dp(16), dp(24))
@@ -163,11 +166,23 @@ class FilePanelActivity : AppCompatActivity() {
     }
 
     private fun sendSelectedFile(): Unit {
-        val uri = pendingUri ?: return
         if (checkedIds.isEmpty()) {
             Toast.makeText(this, "请选择至少一个观看端", Toast.LENGTH_SHORT).show()
             return
         }
+        val forward = forwardingFile
+        if (forward != null) {
+            val err = CastEngine.sendReceivedFileToViewers(forward, checkedIds.toList())
+            Toast.makeText(this, err ?: "已开始转发", Toast.LENGTH_SHORT).show()
+            if (err == null) {
+                forwardingFile = null
+                pendingUri = null
+                renderSelectedFile()
+            }
+            refreshDynamic()
+            return
+        }
+        val uri = pendingUri ?: return
         val err = CastEngine.sendFileToViewers(uri, checkedIds.toList())
         Toast.makeText(this, err ?: "已开始发送", Toast.LENGTH_SHORT).show()
         if (err == null) {
@@ -178,6 +193,14 @@ class FilePanelActivity : AppCompatActivity() {
     }
 
     private fun renderSelectedFile(): Unit {
+        val forward = forwardingFile
+        if (forward != null) {
+            selectedFileText.text = "转发：${forward.name}（来自 ${forward.location}）"
+            sendButton.text = "转发给选中的观看端"
+            sendButton.isEnabled = checkedIds.isNotEmpty()
+            return
+        }
+        sendButton.text = "发送给选中的观看端"
         val uri = pendingUri
         if (uri == null) {
             selectedFileText.text = "未选择文件"
@@ -186,6 +209,21 @@ class FilePanelActivity : AppCompatActivity() {
             selectedFileText.text = "$name · ${formatBytes(size)}"
         }
         sendButton.isEnabled = pendingUri != null && checkedIds.isNotEmpty()
+    }
+
+    /** 选中「观看端上传的文件」并准备转发给其他人 */
+    private fun forwardReceived(file: CastEngine.ReceivedFileInfo): Unit {
+        forwardingFile = file
+        pendingUri = null
+        val ids = CastEngine.viewerList().map { it.optString("deviceId") }
+        val others = ids.filter { it != file.fromId }
+        checkedIds.clear()
+        checkedIds.addAll(if (others.isNotEmpty()) others else ids)
+        recipientSignature = ""
+        renderRecipients()
+        renderSelectedFile()
+        scroll.smoothScrollTo(0, 0)
+        Toast.makeText(this, "已选择转发文件，勾选接收人后点下方发送", Toast.LENGTH_LONG).show()
     }
 
     private fun describe(uri: Uri): Pair<String, Long> {
@@ -300,13 +338,22 @@ class FilePanelActivity : AppCompatActivity() {
             receivedBox.addView(label("还没有收到文件"))
         } else {
             for (f in received.take(8)) {
-                receivedBox.addView(
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = android.view.Gravity.CENTER_VERTICAL
+                    setPadding(0, dp(3), 0, dp(3))
+                }
+                row.addView(
                     TextView(this).apply {
                         text = "${f.name}\n${f.location}"
                         textSize = 12f
-                        setPadding(0, dp(3), 0, dp(3))
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     },
                 )
+                if (f.uri != null) {
+                    row.addView(smallButton("转发") { forwardReceived(f) })
+                }
+                receivedBox.addView(row)
             }
         }
     }

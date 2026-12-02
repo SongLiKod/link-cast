@@ -2,6 +2,7 @@ package app.linkcast.cast
 
 import android.content.ContentValues
 import android.content.Context
+import android.net.Uri
 import android.os.Build
 import android.os.Environment
 import android.provider.MediaStore
@@ -28,8 +29,10 @@ class FileReceiver(
     private val send: (String) -> Unit,
     private val log: (String) -> Unit,
     private val allowUpload: () -> Boolean = { true },
-    private val onSaved: (name: String, location: String) -> Unit = { _, _ -> },
+    private val onSaved: (name: String, location: String, uri: String?) -> Unit = { _, _, _ -> },
 ) {
+
+    private data class Saved(val location: String, val uri: String)
 
     private class Pending(
         val meta: JSONObject,
@@ -203,8 +206,8 @@ class FileReceiver(
         // 告知发送端：已完整收到并已保存（Android 端自动落盘到「下载」）
         send(JSONObject().put("ch", "file").put("t", "received").put("fileId", fileId).toString())
         send(JSONObject().put("ch", "file").put("t", "downloaded").put("fileId", fileId).toString())
-        onSaved(name, saved)
-        log("已保存 $name → $saved")
+        onSaved(name, saved.location, saved.uri)
+        log("已保存 $name → ${saved.location}")
     }
 
     private fun fail(fileId: String, p: Pending, reason: String) {
@@ -234,26 +237,32 @@ class FileReceiver(
     // ---------- 落盘 ----------
 
     /** Android 10+ 走 MediaStore「下载」；更老版本回退公共目录 / 应用私有目录 */
-    private fun save(temp: File, name: String, mime: String): String? {
+    private fun save(temp: File, name: String, mime: String): Saved? {
         if (Build.VERSION.SDK_INT >= 29) return saveViaMediaStore(temp, name, mime)
 
         val publicDir = Environment.getExternalStoragePublicDirectory(Environment.DIRECTORY_DOWNLOADS)
         return try {
             publicDir.mkdirs()
             val target = uniqueFile(publicDir, name)
-            move(temp, target) ?: saveToAppDir(temp, name)
+            val path = move(temp, target)
+            if (path != null) Saved(path, Uri.fromFile(File(path)).toString())
+            else saveToAppDir(temp, name)
         } catch (e: Exception) {
             Log.w(TAG, "公共目录写入失败，回退应用私有目录: $e")
             saveToAppDir(temp, name)
         }
     }
 
-    private fun saveToAppDir(temp: File, name: String): String? = try {
+    private fun saveToAppDir(temp: File, name: String): Saved? = try {
         val dir = ctx.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: ctx.filesDir
         val target = uniqueFile(dir, name)
         val path = move(temp, target)
-        if (path != null) log("已存到应用私有目录（系统「下载」需存储权限）：$path")
-        path
+        if (path != null) {
+            log("已存到应用私有目录（系统「下载」需存储权限）：$path")
+            Saved(path, Uri.fromFile(File(path)).toString())
+        } else {
+            null
+        }
     } catch (e: Exception) {
         Log.w(TAG, "私有目录写入失败: $e")
         null
@@ -278,7 +287,7 @@ class FileReceiver(
         return File(dir, "$base ($i)$ext")
     }
 
-    private fun saveViaMediaStore(temp: File, name: String, mime: String): String? {
+    private fun saveViaMediaStore(temp: File, name: String, mime: String): Saved? {
         return try {
             val values = ContentValues().apply {
                 put(MediaStore.MediaColumns.DISPLAY_NAME, name)
@@ -303,7 +312,7 @@ class FileReceiver(
                 null,
             )
             temp.delete()
-            "下载/$name"
+            Saved("下载/$name", uri.toString())
         } catch (e: Exception) {
             Log.w(TAG, "MediaStore 写入失败: $e")
             saveToAppDir(temp, name)

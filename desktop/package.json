@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.2.6",
+  "version": "0.2.7",
   "private": true,
   "description": "LinkCast Windows 桌面端（Electron：内置信令服务 + Web 发送/接收页）",
   "author": "LinkCast",

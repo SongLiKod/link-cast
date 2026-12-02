@@ -63,7 +63,13 @@ object CastEngine {
         val error: String?,
     )
 
-    data class ReceivedFileInfo(val name: String, val location: String, val at: Long)
+    data class ReceivedFileInfo(
+        val name: String,
+        val location: String,
+        val uri: String?,
+        val fromId: String,
+        val at: Long,
+    )
 
     interface Listener {
         fun onSignalStatus(status: String)
@@ -1529,8 +1535,8 @@ object CastEngine {
             { text -> channels[peerId]?.get("file")?.let { sendOn(it, text) } },
             { line -> log("[$peerId] $line") },
             allowUpload = { fileUploadGranted.contains(peerId) },
-            onSaved = { name, location ->
-                receivedFileInfos.add(0, ReceivedFileInfo(name, location, System.currentTimeMillis()))
+            onSaved = { name, location, uri ->
+                receivedFileInfos.add(0, ReceivedFileInfo(name, location, uri, peerId, System.currentTimeMillis()))
                 if (receivedFileInfos.size > 50) receivedFileInfos.removeAt(receivedFileInfos.lastIndex)
                 log("[$peerId] 已保存 $name：$location")
             },
@@ -1795,6 +1801,13 @@ object CastEngine {
     fun fileStatusList(): List<OutgoingFileStatus> = outgoingFileStatuses.values.toList()
 
     fun receivedFileList(): List<ReceivedFileInfo> = receivedFileInfos.toList()
+
+    /** 把观看端上传的文件转发给其他观看端 */
+    fun sendReceivedFileToViewers(file: ReceivedFileInfo, peerIds: List<String>): String? {
+        val uri = file.uri?.takeIf { it.isNotBlank() }?.let { Uri.parse(it) }
+            ?: return "找不到原文件（可能已被删除或移动）"
+        return sendFileToViewers(uri, peerIds)
+    }
 
     /** none / pending / granted */
     fun fileUploadState(deviceId: String): String = when {

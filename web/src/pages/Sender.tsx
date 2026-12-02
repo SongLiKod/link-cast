@@ -126,6 +126,7 @@ interface ReceivedUpload {
   name: string;
   size: number;
   blob: Blob;
+  fromId: string;
   fromName: string;
   savedPath?: string;
   receivedAt: number;
@@ -463,7 +464,7 @@ export function SenderPage() {
         const fromName = roomRef.current?.peers.find((p) => p.deviceId === peerId)?.deviceName ?? "观看端";
         const key = `${peerId}:${info.fileId}`;
         setReceivedUploads((prev) => [
-          { key, name: info.name, size: info.size, blob, fromName, receivedAt: Date.now() },
+          { key, name: info.name, size: info.size, blob, fromId: peerId, fromName, receivedAt: Date.now() },
           ...prev.filter((u) => u.key !== key),
         ]);
         downloadBlob(blob, info.name);
@@ -1012,9 +1013,38 @@ export function SenderPage() {
     toast(`已提醒「${target.name}」下载 ${job.name}`, "success");
   }
 
+  function forwardReceivedUpload(upload: ReceivedUpload): void {
+    if (linksRef.current.size === 0) {
+      toast("暂无已连接的观看端", "warning");
+      return;
+    }
+    const file = new File([upload.blob], upload.name, {
+      type: upload.blob.type || "application/octet-stream",
+    });
+    const others = viewers.filter((v) => v.deviceId !== upload.fromId).map((v) => v.deviceId);
+    setPendingFile(file);
+    setSelectedTargets(others.length > 0 ? others : viewers.map((v) => v.deviceId));
+    requestAnimationFrame(() => {
+      document.querySelector(".file-section")?.scrollIntoView({ behavior: "smooth", block: "center" });
+    });
+    toast(
+      others.length > 0
+        ? "已选择转发文件，勾选接收人后点发送"
+        : "没有其他观看端，可直接发回给原上传者或取消",
+      "info",
+    );
+  }
+
   function receivedUploadActions(upload: ReceivedUpload) {
     return (
       <div className="file-list-actions">
+        <button
+          type="button"
+          className="btn btn-sm btn-primary"
+          onClick={() => forwardReceivedUpload(upload)}
+        >
+          转发给观看端
+        </button>
         <button type="button" className="btn btn-sm" onClick={() => openDownloadedFile(upload.blob, upload.savedPath)}>
           打开文件
         </button>
