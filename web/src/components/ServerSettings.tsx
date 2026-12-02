@@ -1,12 +1,7 @@
 import { useState } from "react";
 import { defaultSignalUrl } from "../lib/signaling";
-import {
-  getReceiverOverride,
-  getSignalOverride,
-  normalizeSignalUrl,
-  setReceiverOverride,
-  setSignalOverride,
-} from "../lib/device";
+import { getReceiverOverride, getSignalOverride, normalizeSignalUrl, setReceiverOverride, setSignalOverride } from "../lib/device";
+import { getActiveRoom } from "../lib/activeRoom";
 import { toast } from "../lib/toast";
 
 /**
@@ -35,8 +30,15 @@ export function ServerSettings() {
     setSignalOverride(s);
     setReceiverOverride(receiver.trim());
     window.dispatchEvent(new Event("linkcast:server-changed"));
-    toast(s ? "已保存：连接指定服务器" : "已恢复自动：连接本机", "success");
     setOpen(false);
+    const active = getActiveRoom();
+    if (active) {
+      toast("已保存：当前投屏结束后，刷新页面即生效", "success");
+    } else {
+      toast(s ? "已保存：连接指定服务器" : "已恢复自动：连接本机", "success");
+      // 重新加载，确保已经创建的信令客户端不再连旧服务器
+      setTimeout(() => window.location.reload(), 250);
+    }
   };
 
   const reset = () => {
@@ -45,8 +47,14 @@ export function ServerSettings() {
     setSignalOverride("");
     setReceiverOverride("");
     window.dispatchEvent(new Event("linkcast:server-changed"));
-    toast("已恢复自动：连接本机", "info");
     setOpen(false);
+    const active = getActiveRoom();
+    if (active) {
+      toast("已恢复自动：当前投屏结束后，刷新页面即生效", "info");
+    } else {
+      toast("已恢复自动：连接本机", "info");
+      setTimeout(() => window.location.reload(), 250);
+    }
   };
 
   return (

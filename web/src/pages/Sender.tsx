@@ -594,7 +594,13 @@ export function SenderPage() {
     }
     setSignalOverride(s);
     setReceiverOverride(receiverInput.trim());
-    toast("已保存（下次开始投屏生效）", "success");
+    if (roomRef.current) {
+      toast("已保存（当前投屏中，结束后刷新页面生效）", "success");
+    } else {
+      toast("已保存（正在重新加载…）", "success");
+      // 重新加载，确保已创建的信令客户端不再连旧服务器
+      setTimeout(() => window.location.reload(), 300);
+    }
   }
 
   function resetServerSettings(): void {
@@ -602,7 +608,12 @@ export function SenderPage() {
     setReceiverInput("");
     setSignalOverride("");
     setReceiverOverride("");
-    toast("已恢复为自动检测", "info");
+    if (roomRef.current) {
+      toast("已恢复自动（当前投屏中，结束后刷新页面生效）", "info");
+    } else {
+      toast("已恢复为自动检测", "info");
+      setTimeout(() => window.location.reload(), 300);
+    }
   }
 
   /** 刷新连接：重建全部观看端会话（信令正常时保持连接，避免服务端把空房间回收） */
