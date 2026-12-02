@@ -34,6 +34,8 @@ class FileSender(
     @Volatile private var ackOk = false
     @Volatile private var ackReason: String? = null
     @Volatile private var progressPercent = 0
+    @Volatile private var cancelled = false
+    @Volatile private var cancelReason = "发送方取消"
 
     fun matches(id: String): Boolean = id.isNotEmpty() && id == fileId
 
@@ -65,11 +67,14 @@ class FileSender(
         fileId = id
         fileName = name
         active = true
+        cancelled = false
+        cancelReason = "发送方取消"
         progressPercent = 0
         ackOk = false
         ackReason = null
         val totalChunks = maxOf(1L, ceil(size.toDouble() / FileReceiver.CHUNK_SIZE).toLong())
         onState("waiting", 0, null)
+        var started = false
         try {
             val meta = JSONObject()
                 .put("ch", "file")
@@ -83,19 +88,30 @@ class FileSender(
             ackLatch = latch
             if (!sendText(meta.toString())) throw IOException("文件通道未就绪")
             if (!latch.await(ACK_TIMEOUT_SECONDS, TimeUnit.SECONDS)) {
-                onState("timeout", 0, "等待观看端接受超时")
+                if (cancelled) {
+                    onState("cancelled", 0, cancelReason)
+                } else {
+                    onState("timeout", 0, "等待观看端接受超时")
+                }
+                return
+            }
+            if (cancelled) {
+                sendText(abortFrame(id, cancelReason))
+                onState("cancelled", progressPercent, cancelReason)
                 return
             }
             if (!ackOk) {
                 onState("rejected", 0, ackReason ?: "观看端拒绝接收")
                 return
             }
+            started = true
             onState("sending", 0, null)
             ctx.contentResolver.openInputStream(uri)?.use { input ->
                 val buffer = ByteArray(FileReceiver.CHUNK_SIZE)
                 var index = 0
                 var sent = 0L
                 while (true) {
+                    if (cancelled) throw IOException(cancelReason)
                     val n = input.read(buffer)
                     if (n < 0) break
                     while (bufferedAmount() > 1024 * 1024) Thread.sleep(40)
@@ -125,12 +141,44 @@ class FileSender(
             onState("sent", 100, null)
             log("已发送 $name（$size B / $totalChunks 片）")
         } catch (e: Exception) {
-            onState("failed", progressPercent, e.message ?: "发送失败")
-            log("发送文件失败：${e.message}")
+            if (cancelled || started) sendText(abortFrame(id, if (cancelled) cancelReason else (e.message ?: "发送失败")))
+            if (cancelled) {
+                onState("cancelled", progressPercent, cancelReason)
+            } else {
+                onState("failed", progressPercent, e.message ?: "发送失败")
+            }
+            log("发送文件${if (cancelled) "取消" else "失败"}：${e.message}")
         } finally {
             active = false
         }
     }
+
+    /** 取消正在等待接受/正在发送的文件 */
+    fun cancel(reason: String = "发送方取消") {
+        if (!active) return
+        cancelReason = reason
+        cancelled = true
+        ackLatch?.countDown()
+    }
+
+    /** 提醒观看端接收/下载 */
+    fun remind(): Boolean {
+        if (fileId.isEmpty()) return false
+        val frame = JSONObject()
+            .put("ch", "file")
+            .put("t", "remind")
+            .put("fileId", fileId)
+            .put("name", fileName)
+        return sendText(frame.toString())
+    }
+
+    private fun abortFrame(id: String, reason: String): String =
+        JSONObject()
+            .put("ch", "file")
+            .put("t", "abort")
+            .put("fileId", id)
+            .put("reason", reason)
+            .toString()
 
     private fun encodeChunk(id: String, index: Int, payload: ByteArray): ByteBuffer {
         val idBytes = id.toByteArray(Charsets.UTF_8)

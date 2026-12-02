@@ -55,6 +55,7 @@ object CastEngine {
     const val STREAM_ID = "linkcast_screen"
 
     data class OutgoingFileStatus(
+        val fileId: String,
         val fileName: String,
         val targetId: String,
         val targetName: String,
@@ -1780,7 +1781,7 @@ object CastEngine {
             val targetName = viewers[peerId]?.optString("deviceName") ?: peerId
             val fileId = "and_${System.currentTimeMillis().toString(36)}_${peerId.takeLast(6)}"
             val key = "$peerId:$fileId"
-            outgoingFileStatuses[key] = OutgoingFileStatus(meta.first, peerId, targetName, "waiting", 0, null)
+            outgoingFileStatuses[key] = OutgoingFileStatus(fileId, meta.first, peerId, targetName, "waiting", 0, null)
             val sender = FileSender(
                 ctx,
                 { line -> log("[$peerId] $line") },
@@ -1788,7 +1789,7 @@ object CastEngine {
                 { buf -> sendBinary(ch, buf) },
                 { ch.bufferedAmount() },
                 { state, progress, error ->
-                    outgoingFileStatuses[key] = OutgoingFileStatus(meta.first, peerId, targetName, state, progress, error)
+                    outgoingFileStatuses[key] = OutgoingFileStatus(fileId, meta.first, peerId, targetName, state, progress, error)
                 },
             )
             fileSenders[peerId] = sender
@@ -1799,6 +1800,14 @@ object CastEngine {
     }
 
     fun fileStatusList(): List<OutgoingFileStatus> = outgoingFileStatuses.values.toList()
+
+    fun cancelOutgoingFile(targetId: String, fileId: String) {
+        fileSenders[targetId]?.let { if (it.matches(fileId)) it.cancel() }
+    }
+
+    fun remindOutgoingFile(targetId: String, fileId: String): Boolean {
+        return fileSenders[targetId]?.let { if (it.matches(fileId)) it.remind() else false } ?: false
+    }
 
     fun receivedFileList(): List<ReceivedFileInfo> = receivedFileInfos.toList()
 

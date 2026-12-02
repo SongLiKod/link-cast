@@ -101,6 +101,7 @@ type FileTargetState =
   | "downloaded"
   | "rejected"
   | "timeout"
+  | "cancelled"
   | "failed";
 
 interface FileTarget {
@@ -141,6 +142,7 @@ const FILE_STATE_LABEL: Record<FileTargetState, string> = {
   downloaded: "已下载",
   rejected: "已拒绝",
   timeout: "未接受",
+  cancelled: "已取消",
   failed: "失败",
 };
 
@@ -191,6 +193,7 @@ export function SenderPage() {
   /** fileId → 该次发送对应的文件任务/接收人（用于关联进度与回执） */
   const fileIndexRef = useRef<Map<string, { jobId: string; deviceId: string }>>(new Map());
   const fileProgressRef = useRef<Map<string, number>>(new Map());
+  const cancelledTargetsRef = useRef<Set<string>>(new Set());
   const fileSendQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [creating, setCreating] = useState(false);
   const [customCode, setCustomCode] = useState("");
@@ -706,6 +709,7 @@ export function SenderPage() {
     fileUploadGrantedRef.current.clear();
     fileIndexRef.current.clear();
     fileProgressRef.current.clear();
+    cancelledTargetsRef.current.clear();
     toast("已结束投屏", "info");
     navigate("/");
   }
@@ -941,6 +945,10 @@ export function SenderPage() {
       .then(async () => {
         await Promise.all(
           job.targets.map(async (target) => {
+            if (cancelledTargetsRef.current.has(`${job.id}:${target.deviceId}`)) {
+              updateFileTarget(job.id, target.deviceId, { state: "cancelled", error: "发送方取消" });
+              return;
+            }
             const link = linksRef.current.get(target.deviceId);
             if (!link || !link.session.channelReady) {
               updateFileTarget(job.id, target.deviceId, { state: "failed", error: "观看端已断开或数据通道未就绪" });
@@ -960,11 +968,13 @@ export function SenderPage() {
               );
             } catch (err) {
               const message = (err as Error).message;
-              const state: FileTargetState = /拒绝/.test(message)
-                ? "rejected"
-                : /未确认/.test(message)
-                  ? "timeout"
-                  : "failed";
+              const state: FileTargetState = /取消/.test(message)
+                ? "cancelled"
+                : /拒绝/.test(message)
+                  ? "rejected"
+                  : /未确认/.test(message)
+                    ? "timeout"
+                    : "failed";
               updateFileTarget(job.id, target.deviceId, { state, error: message });
             }
           }),
@@ -1010,7 +1020,17 @@ export function SenderPage() {
       return;
     }
     updateFileTarget(job.id, target.deviceId, { remindedAt: Date.now() });
-    toast(`已提醒「${target.name}」下载 ${job.name}`, "success");
+    toast(`已提醒「${target.name}」${target.state === "waiting" ? "接收文件" : "下载文件"}`, "success");
+  }
+
+  function cancelFileTarget(job: FileJob, target: FileTarget): void {
+    if (target.fileId) {
+      linksRef.current.get(target.deviceId)?.transfer.cancel(target.fileId, "发送方取消");
+    } else {
+      cancelledTargetsRef.current.add(`${job.id}:${target.deviceId}`);
+    }
+    updateFileTarget(job.id, target.deviceId, { state: "cancelled", error: "发送方取消" });
+    toast(`已取消发送给「${target.name}」`, "info");
   }
 
   function forwardReceivedUpload(upload: ReceivedUpload): void {
@@ -1611,7 +1631,8 @@ export function SenderPage() {
                         </div>
                         <div className="file-targets">
                           {job.targets.map((t) => {
-                            const canRemind = t.state === "sent" || t.state === "received";
+                            const canRemind = t.state === "waiting" || t.state === "sent" || t.state === "received";
+                            const canCancel = t.state === "queued" || t.state === "waiting" || t.state === "sending";
                             return (
                               <div className="file-target" key={t.deviceId}>
                                 <span className="file-target-name" title={t.name}>
@@ -1636,7 +1657,16 @@ export function SenderPage() {
                                     className="btn btn-sm btn-ghost"
                                     onClick={() => remindFileTarget(job, t)}
                                   >
-                                    {t.remindedAt ? "再次提醒" : "提醒下载"}
+                                    {t.remindedAt ? "再次提醒" : t.state === "waiting" ? "提醒接收" : "提醒下载"}
+                                  </button>
+                                )}
+                                {canCancel && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost file-cancel"
+                                    onClick={() => cancelFileTarget(job, t)}
+                                  >
+                                    取消
                                   </button>
                                 )}
                               </div>

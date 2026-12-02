@@ -263,19 +263,46 @@ class FilePanelActivity : AppCompatActivity() {
             statusBox.addView(caption("暂无发送任务"))
         } else {
             for (s in statuses.takeLast(12).reversed()) {
-                statusBox.addView(
+                val row = LinearLayout(this).apply {
+                    orientation = LinearLayout.HORIZONTAL
+                    gravity = Gravity.CENTER_VERTICAL
+                    setBackgroundResource(R.drawable.bg_row_soft)
+                    setPadding(dp(10), dp(8), dp(10), dp(8))
+                    layoutParams = LinearLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT,
+                        ViewGroup.LayoutParams.WRAP_CONTENT,
+                    ).apply { bottomMargin = dp(6) }
+                }
+                row.addView(
                     TextView(this).apply {
-                        text = "${s.fileName} → ${s.targetName}：${stateLabel(s.state, s.progress)}${s.error?.let { "（$it）" } ?: ""}"
+                        text = "${s.fileName} → ${s.targetName}\n${stateLabel(s.state, s.progress)}${s.error?.let { "（$it）" } ?: ""}"
                         textSize = 12f
                         setTextColor(getColor(R.color.lc_text2))
-                        setBackgroundResource(R.drawable.bg_row_soft)
-                        setPadding(dp(10), dp(8), dp(10), dp(8))
-                        layoutParams = LinearLayout.LayoutParams(
-                            ViewGroup.LayoutParams.MATCH_PARENT,
-                            ViewGroup.LayoutParams.WRAP_CONTENT,
-                        ).apply { bottomMargin = dp(6) }
+                        layoutParams = LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f)
                     },
                 )
+                if (s.state == "waiting" || s.state == "sent" || s.state == "received") {
+                    row.addView(
+                        chip(if (s.state == "waiting") "提醒" else "提醒下载", false) {
+                            val ok = CastEngine.remindOutgoingFile(s.targetId, s.fileId)
+                            Toast.makeText(
+                                this,
+                                if (ok) "已提醒 ${s.targetName}" else "提醒失败：连接已断开",
+                                Toast.LENGTH_SHORT,
+                            ).show()
+                        },
+                    )
+                }
+                if (s.state == "waiting" || s.state == "sending") {
+                    row.addView(
+                        chip("取消", false) {
+                            CastEngine.cancelOutgoingFile(s.targetId, s.fileId)
+                            Toast.makeText(this, "已取消发送给 ${s.targetName}", Toast.LENGTH_SHORT).show()
+                            refreshDynamic()
+                        },
+                    )
+                }
+                statusBox.addView(row)
             }
         }
 
@@ -347,6 +374,7 @@ class FilePanelActivity : AppCompatActivity() {
         "downloaded" -> "已下载"
         "rejected" -> "已拒绝"
         "timeout" -> "未接受"
+        "cancelled" -> "已取消"
         else -> "失败"
     }
 

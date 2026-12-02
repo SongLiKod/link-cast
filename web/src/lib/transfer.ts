@@ -48,7 +48,7 @@ interface IncomingState {
 }
 
 const ACK_TIMEOUT_MS = 60_000;
-type AckResult = "ok" | "rejected" | "timeout";
+type AckResult = "ok" | "rejected" | "timeout" | "cancelled";
 
 async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -59,6 +59,8 @@ export class FileTransfer {
   private readonly incoming = new Map<string, IncomingState>();
   private readonly ackWaiters = new Map<string, { resolve: (result: AckResult) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly pending: Promise<void>[] = [];
+  private readonly cancelReasons = new Map<string, string>();
+  private activeFileId = "";
   private sending = false;
 
   constructor(private readonly opts: FileTransferOptions) {}
@@ -90,10 +92,24 @@ export class FileTransfer {
     return this.opts.send("file", JSON.stringify({ ch: "file", t: "remind", fileId, name } satisfies FileFrames));
   }
 
+  /** 发送端：取消尚未完成/尚未被接受的发送 */
+  cancel(fileId: string, reason = "发送方取消"): boolean {
+    if (this.activeFileId !== fileId && !this.ackWaiters.has(fileId)) return false;
+    this.cancelReasons.set(fileId, reason);
+    const waiter = this.ackWaiters.get(fileId);
+    if (waiter) {
+      clearTimeout(waiter.timer);
+      this.ackWaiters.delete(fileId);
+      waiter.resolve("cancelled");
+    }
+    return true;
+  }
+
   async send(file: File, fileIdInput?: string): Promise<string> {
     if (this.sending) throw new Error("已有文件正在传输");
     this.sending = true;
     const fileId = fileIdInput?.trim() || `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    this.activeFileId = fileId;
     const totalChunks = Math.max(1, Math.ceil(file.size / FILE_CHUNK_SIZE));
     let dataStarted = false;
     try {
@@ -119,12 +135,15 @@ export class FileTransfer {
       });
       if (!this.opts.send("file", JSON.stringify(meta))) throw new Error("通道未就绪");
       const ack = await acked;
+      if (ack === "cancelled") throw new Error(this.cancelReasons.get(fileId) ?? "发送方已取消");
       if (ack === "rejected") throw new Error("接收方拒绝接收");
       if (ack !== "ok") throw new Error("接收方未确认（可能未接受或不在线）");
       dataStarted = true;
 
       let sentBytes = 0;
       for (let i = 0; i < totalChunks; i++) {
+        const cancelReason = this.cancelReasons.get(fileId);
+        if (cancelReason) throw new Error(cancelReason);
         const start = i * FILE_CHUNK_SIZE;
         const slice = file.slice(start, Math.min(start + FILE_CHUNK_SIZE, file.size));
         const buf = await slice.arrayBuffer();
@@ -148,16 +167,20 @@ export class FileTransfer {
       this.opts.send("file", JSON.stringify({ ch: "file", t: "done", fileId } satisfies FileFrames));
       return fileId;
     } catch (err) {
-      // 对方还没接受（或拒绝）时不要发 abort：接收端没有文件上下文，只会误报“传输中断”
-      if (dataStarted) {
-        this.opts.send("file", JSON.stringify({ ch: "file", t: "abort", fileId, reason: (err as Error).message } satisfies FileFrames));
+      const cancelReason = this.cancelReasons.get(fileId);
+      const reason = cancelReason ?? (err as Error).message;
+      // 对方还没接受时普通 reject/timeout 不发 abort；取消时发 abort，让观看端关掉接收弹窗
+      if (dataStarted || cancelReason) {
+        this.opts.send("file", JSON.stringify({ ch: "file", t: "abort", fileId, reason } satisfies FileFrames));
       }
-      this.opts.onAbort?.(fileId, (err as Error).message);
-      throw err;
+      this.opts.onAbort?.(fileId, reason);
+      throw new Error(reason);
     } finally {
       const waiter = this.ackWaiters.get(fileId);
       if (waiter) clearTimeout(waiter.timer);
       this.ackWaiters.delete(fileId);
+      this.cancelReasons.delete(fileId);
+      this.activeFileId = "";
       this.sending = false;
     }
   }

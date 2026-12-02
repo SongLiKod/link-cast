@@ -41,7 +41,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-02-9";
+const WEB_BUILD = "web-2026-12-02-10";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -119,6 +119,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [filePanelOpen, setFilePanelOpen] = useState(false);
   const [fileUploadGranted, setFileUploadGranted] = useState(false);
   const [fileUploadRequested, setFileUploadRequested] = useState(false);
+  const receivedFilesRef = useRef<ReceivedFile[]>([]);
   const [isFs, setIsFs] = useState(false);
   /** 安卓网页内核「⛶」用 CSS 铺满的伪全屏（不走 DOM Fullscreen API） */
   const [pseudoFs, setPseudoFs] = useState(false);
@@ -194,6 +195,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   useEffect(() => {
     activeRef.current = ctrlActive;
   }, [ctrlActive]);
+
+  useEffect(() => {
+    receivedFilesRef.current = receivedFiles;
+  }, [receivedFiles]);
 
   // 桌面端下载完成后回传真实保存路径（用于显示目录/打开文件）
   useEffect(() => {
@@ -462,9 +467,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         toast(`文件传输中断：${reason}`, "danger");
       },
       onRemind: (fileId, name) => {
-        toast(`发送方提醒你下载${name ? `「${name}」` : "文件"}`, "warning", 8000);
-        setReceivedFiles((prev) => prev.map((f) => (f.fileId === fileId ? { ...f, reminded: true } : f)));
-        setFilePanelOpen(true);
+        const received = receivedFilesRef.current.some((f) => f.fileId === fileId);
+        toast(
+          received
+            ? `发送方提醒你下载${name ? `「${name}」` : "文件"}`
+            : `发送方提醒你接收${name ? `「${name}」` : "文件"}`,
+          "warning",
+          8000,
+        );
+        if (received) {
+          setReceivedFiles((prev) => prev.map((f) => (f.fileId === fileId ? { ...f, reminded: true } : f)));
+          setFilePanelOpen(true);
+        }
       },
       onMeta: (info, ack) => {
         const key = `${peerId}:${info.fileId}`;
