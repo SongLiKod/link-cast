@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-02-5";
+const WEB_BUILD = "web-2026-12-02-6";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -109,6 +109,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [fileOffers, setFileOffers] = useState<IncomingFileOffer[]>([]);
   const [receivedFiles, setReceivedFiles] = useState<ReceivedFile[]>([]);
   const [filePanelOpen, setFilePanelOpen] = useState(false);
+  const [fileUploadGranted, setFileUploadGranted] = useState(false);
+  const [fileUploadRequested, setFileUploadRequested] = useState(false);
   const [isFs, setIsFs] = useState(false);
   /** 安卓网页内核「⛶」用 CSS 铺满的伪全屏（不走 DOM Fullscreen API） */
   const [pseudoFs, setPseudoFs] = useState(false);
@@ -288,12 +290,24 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         teardownLink(); // 等待发送端以中继重建（rtc.restart → 新 offer）
         setHasVideo(false);
       }),
-      sig.on("ctrl.grant", () => {
+      sig.on("ctrl.grant", (payload) => {
+        if (String(payload.scope ?? "input") === "file") {
+          setFileUploadGranted(true);
+          setFileUploadRequested(false);
+          toast("发送端已允许你上传文件", "success");
+          return;
+        }
         setCtrlGranted(true);
         setCtrlRequested(false);
         toast("已获控制权限（在画布上操作可回传）", "success");
       }),
-      sig.on("ctrl.revoke", () => {
+      sig.on("ctrl.revoke", (payload) => {
+        if (String(payload.scope ?? "input") === "file") {
+          setFileUploadGranted(false);
+          setFileUploadRequested(false);
+          toast("发送端已收回上传文件权限", "warning");
+          return;
+        }
         setCtrlGranted(false);
         setCtrlActive(false);
         toast("控制权限已被收回", "warning");
@@ -520,6 +534,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     setCtrlRequested(false);
     setCtrlGranted(false);
     setCtrlActive(false);
+    setFileUploadGranted(false);
+    setFileUploadRequested(false);
   }
 
   // ---- 控制（FR-CTRL-05 能力边界标注）----
@@ -529,6 +545,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     signalRef.current?.send("ctrl.request", { to: remoteIdRef.current, scope: "input" });
     setCtrlRequested(true);
     toast("已发送控制请求，等待发送端授权", "info");
+  }
+
+  /** 观看端上传文件需要房主先授权（scope=file） */
+  function requestFileUpload(): void {
+    if (!remoteIdRef.current) {
+      toast("尚未连接发送端", "warning");
+      return;
+    }
+    signalRef.current?.send("ctrl.request", { to: remoteIdRef.current, scope: "file" });
+    setFileUploadRequested(true);
+    toast("已发送上传文件权限请求，等待发送端允许", "info");
   }
 
   useEffect(() => {
@@ -1197,6 +1224,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   }
 
   async function sendFile(file: File): Promise<void> {
+    if (!fileUploadGranted) {
+      toast("需要发送端（房主）允许上传文件后才能发送", "warning");
+      return;
+    }
     const link = linkRef.current;
     if (!link || !link.session.channelReady) {
       toast("通道未就绪", "warning");
@@ -1824,15 +1855,42 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               <div className="caption">拖拽或选择文件；发送端接收后会保存到它的下载目录。</div>
             </div>
           </div>
+          {!fileUploadGranted ? (
+            <div className="file-permission-banner">
+              <div style={{ minWidth: 0 }}>
+                <strong>需要房主授权</strong>
+                <div className="caption">发送文件前，需要发送端（创建房间的人）允许你上传。</div>
+              </div>
+              <button
+                type="button"
+                className="btn btn-sm btn-primary"
+                disabled={fileUploadRequested}
+                onClick={requestFileUpload}
+              >
+                {fileUploadRequested ? "等待房主允许…" : "请求上传权限"}
+              </button>
+            </div>
+          ) : (
+            <div className="file-permission-banner granted">
+              <span className="tag success">已获上传权限</span>
+              <span className="caption">可以直接选择文件发送给发送端</span>
+            </div>
+          )}
           <div
-            className={`file-drop ${recvDragOver ? "drag" : ""}`}
+            className={`file-drop ${recvDragOver && fileUploadGranted ? "drag" : ""} ${!fileUploadGranted ? "disabled" : ""}`}
             role="button"
             tabIndex={0}
-            onClick={() => recvFileInputRef.current?.click()}
+            onClick={() => {
+              if (fileUploadGranted) recvFileInputRef.current?.click();
+              else requestFileUpload();
+            }}
             onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") recvFileInputRef.current?.click();
+              if (e.key !== "Enter" && e.key !== " ") return;
+              if (fileUploadGranted) recvFileInputRef.current?.click();
+              else requestFileUpload();
             }}
             onDragOver={(e) => {
+              if (!fileUploadGranted) return;
               e.preventDefault();
               setRecvDragOver(true);
             }}
@@ -1840,6 +1898,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             onDrop={(e) => {
               e.preventDefault();
               setRecvDragOver(false);
+              if (!fileUploadGranted) return;
               const f = e.dataTransfer.files?.[0];
               if (f) void sendFile(f);
             }}
@@ -1847,14 +1906,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             <div className="file-drop-icon">↑</div>
             <div className="file-drop-text">
               <strong>选择文件</strong> <span>或拖到这里</span>
-              <div className="caption">发送给当前发送端</div>
+              <div className="caption">
+                {fileUploadGranted ? "发送给当前发送端" : "需要房主允许上传文件"}
+              </div>
             </div>
             <button
               type="button"
               className="btn btn-sm"
+              disabled={!fileUploadGranted}
               onClick={(e) => {
                 e.stopPropagation();
-                recvFileInputRef.current?.click();
+                if (fileUploadGranted) recvFileInputRef.current?.click();
+                else requestFileUpload();
               }}
             >
               浏览…
@@ -1863,6 +1926,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               ref={recvFileInputRef}
               className="file-input-hidden"
               type="file"
+              disabled={!fileUploadGranted}
               onChange={(e) => {
                 const f = e.target.files?.[0];
                 if (f) void sendFile(f);

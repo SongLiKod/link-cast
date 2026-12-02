@@ -623,6 +623,10 @@ export function createAppServer(config: ServerConfig): AppServer {
       sendError(conn, ErrorCode.NOT_IN_ROOM, "目标设备不在线", true);
       return;
     }
+    if ((type === "ctrl.grant" || type === "ctrl.revoke") && payload?.scope === "file" && conn.deviceId !== room.ownerDeviceId) {
+      sendError(conn, ErrorCode.NOT_IN_ROOM, "仅房主可授予或收回文件上传权限");
+      return;
+    }
     if (type === "ctrl.grant" && target.deviceId === room.ownerDeviceId) {
       // 允许：被控端自己授予
     }

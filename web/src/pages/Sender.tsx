@@ -166,6 +166,9 @@ export function SenderPage() {
   const [pendingFile, setPendingFile] = useState<File | null>(null);
   const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
   const [fileDragOver, setFileDragOver] = useState(false);
+  const [fileUploadPending, setFileUploadPending] = useState<string[]>([]);
+  const [fileUploadGranted, setFileUploadGranted] = useState<string[]>([]);
+  const fileUploadGrantedRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   /** fileId → 该次发送对应的文件任务/接收人（用于关联进度与回执） */
   const fileIndexRef = useRef<Map<string, { jobId: string; deviceId: string }>>(new Map());
@@ -209,6 +212,10 @@ export function SenderPage() {
   useEffect(() => {
     roomRef.current = room;
   }, [room]);
+
+  useEffect(() => {
+    fileUploadGrantedRef.current = new Set(fileUploadGranted);
+  }, [fileUploadGranted]);
 
   // 把「当前房间」同步到全局：切到首页再回来不会丢会话，首页也能提示"正在投屏"
   useEffect(() => {
@@ -270,6 +277,9 @@ export function SenderPage() {
         const id = String(payload.deviceId);
         teardownViewer(id);
         setRoom((prev) => (prev ? { ...prev, peers: prev.peers.filter((p) => p.deviceId !== id) } : prev));
+        setFileUploadPending((prev) => prev.filter((x) => x !== id));
+        setFileUploadGranted((prev) => prev.filter((x) => x !== id));
+        fileUploadGrantedRef.current.delete(id);
         setConnStates((prev) => {
           const next = { ...prev };
           delete next[id];
@@ -320,6 +330,11 @@ export function SenderPage() {
       }),
       sig.on("ctrl.request", (payload) => {
         const from = String(payload.from);
+        if (String(payload.scope ?? "input") === "file") {
+          setFileUploadPending((prev) => (prev.includes(from) ? prev : [...prev, from]));
+          toast("观看端请求上传文件权限", "info");
+          return;
+        }
         setCtrlPending((prev) => (prev.includes(from) ? prev : [...prev, from]));
         toast("观看端请求控制权限", "info");
       }),
@@ -409,6 +424,14 @@ export function SenderPage() {
       onPeerDownloaded: (fileId) => {
         const ctx = fileIndexRef.current.get(fileId);
         if (ctx) updateFileTarget(ctx.jobId, ctx.deviceId, { state: "downloaded", progress: 1 });
+      },
+      onMeta: (_info, ack) => {
+        // 观看端上传文件必须由房主先授权（与「请求控制」同一条 ctrl.request 通道，scope=file）
+        if (!fileUploadGrantedRef.current.has(peerId)) {
+          ack(false, "房主尚未允许该设备上传文件");
+          return;
+        }
+        ack(true);
       },
       onFile: (blob, info) => {
         toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），已保存到本地`, "success");
@@ -644,6 +667,9 @@ export function SenderPage() {
     setFileJobs([]);
     setPendingFile(null);
     setSelectedTargets([]);
+    setFileUploadPending([]);
+    setFileUploadGranted([]);
+    fileUploadGrantedRef.current.clear();
     fileIndexRef.current.clear();
     fileProgressRef.current.clear();
     toast("已结束投屏", "info");
@@ -965,6 +991,29 @@ export function SenderPage() {
   function denyControl(deviceId: string): void {
     signalRef.current?.send("ctrl.revoke", { to: deviceId, scope: "input" });
     setCtrlPending((prev) => prev.filter((x) => x !== deviceId));
+  }
+
+  /** 房主允许某个观看端给发送端上传文件（scope=file） */
+  function grantFileUpload(deviceId: string): void {
+    signalRef.current?.send("ctrl.grant", { to: deviceId, scope: "file" });
+    fileUploadGrantedRef.current.add(deviceId);
+    setFileUploadGranted((prev) => (prev.includes(deviceId) ? prev : [...prev, deviceId]));
+    setFileUploadPending((prev) => prev.filter((x) => x !== deviceId));
+    toast("已允许该观看端上传文件", "success");
+  }
+
+  function revokeFileUpload(deviceId: string): void {
+    signalRef.current?.send("ctrl.revoke", { to: deviceId, scope: "file" });
+    fileUploadGrantedRef.current.delete(deviceId);
+    setFileUploadGranted((prev) => prev.filter((x) => x !== deviceId));
+    setFileUploadPending((prev) => prev.filter((x) => x !== deviceId));
+    toast("已收回该观看端的上传权限", "info");
+  }
+
+  function denyFileUpload(deviceId: string): void {
+    signalRef.current?.send("ctrl.revoke", { to: deviceId, scope: "file" });
+    setFileUploadPending((prev) => prev.filter((x) => x !== deviceId));
+    toast("已拒绝该观看端的上传请求", "info");
   }
 
   function approveJoin(deviceId: string): void {
@@ -1309,6 +1358,54 @@ export function SenderPage() {
                 </div>
                 <span className="tag">{viewers.length} 个观看端</span>
               </div>
+
+              {viewers.length > 0 && (
+                <div className="file-permissions">
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <span className="caption">观看端上传权限</span>
+                    <span className="caption">需房主允许，观看端才能传文件给发送端</span>
+                  </div>
+                  <div className="file-permission-list">
+                    {viewers.map((v) => {
+                      const granted = fileUploadGranted.includes(v.deviceId);
+                      const pending = fileUploadPending.includes(v.deviceId);
+                      return (
+                        <div
+                          className={`file-permission-row ${pending && !granted ? "pending" : ""}`}
+                          key={v.deviceId}
+                        >
+                          <span className="file-permission-name" title={v.deviceName}>
+                            {v.deviceName || "观看端"}
+                          </span>
+                          {pending && !granted ? (
+                            <span className="tag warning">请求上传</span>
+                          ) : granted ? (
+                            <span className="tag success">已允许</span>
+                          ) : (
+                            <span className="caption">未授权</span>
+                          )}
+                          {granted ? (
+                            <button type="button" className="btn btn-sm btn-ghost" onClick={() => revokeFileUpload(v.deviceId)}>
+                              收回
+                            </button>
+                          ) : (
+                            <>
+                              <button type="button" className="btn btn-sm btn-primary" onClick={() => grantFileUpload(v.deviceId)}>
+                                允许上传
+                              </button>
+                              {pending && (
+                                <button type="button" className="btn btn-sm btn-ghost" onClick={() => denyFileUpload(v.deviceId)}>
+                                  拒绝
+                                </button>
+                              )}
+                            </>
+                          )}
+                        </div>
+                      );
+                    })}
+                  </div>
+                </div>
+              )}
 
               <div
                 className={`file-drop ${fileDragOver ? "drag" : ""}`}
