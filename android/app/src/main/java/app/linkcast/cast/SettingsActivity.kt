@@ -38,6 +38,8 @@ class SettingsActivity : AppCompatActivity() {
         // 否则单选按钮会因为"没有存过值"而错误地显示第一项（15fps）。
         prefs.edit()
             .putString("castFps", prefs.getString("castFps", "60") ?: "60")
+            // 默认用 H.264 High Profile（同码率更清晰；老设备黑屏可在下面切回兼容）
+            .putString("h264Profile", prefs.getString("h264Profile", "quality") ?: "quality")
             .apply()
 
         val root = LinearLayout(this).apply {
@@ -78,7 +80,7 @@ class SettingsActivity : AppCompatActivity() {
                     "video" -> {
                         p.putString("castQuality", "hd")
                         p.putString("castFps", "60")
-                        p.putString("castBitrate", "16000")
+                        p.putString("castBitrate", "20000")
                         p.putString("castDegradation", "framerate")
                         p.putString("h264Profile", "quality")
                     }
@@ -109,9 +111,9 @@ class SettingsActivity : AppCompatActivity() {
             radio(
                 "castQuality",
                 listOf(
-                    "auto" to "自动（原生分辨率，≤2560 / 16 Mbps）",
+                    "auto" to "自动（≤1920 长边 / 20 Mbps，最稳）",
                     "smooth" to "流畅（720p / 3 Mbps，最省 CPU）",
-                    "hd" to "高清（1080p / 16 Mbps）",
+                    "hd" to "高清（1080p / 20 Mbps）",
                     "uhd" to "超清（4K / 30 Mbps，较吃性能）",
                 ),
             )
@@ -171,8 +173,8 @@ class SettingsActivity : AppCompatActivity() {
             radio(
                 "h264Profile",
                 listOf(
+                    "quality" to "清晰优先（High Profile：同码率更清晰，推荐）",
                     "compat" to "兼容优先（baseline，老设备都能解）",
-                    "quality" to "清晰优先（High Profile：同码率更清晰）",
                 ),
             )
             hint("清晰优先约提升 10~15% 压缩效率；极少数老观看端可能不兼容（出现黑屏就切回兼容）。改完需停止后重新开始投屏。")

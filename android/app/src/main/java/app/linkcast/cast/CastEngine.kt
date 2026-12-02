@@ -637,9 +637,9 @@ object CastEngine {
         // 这里给的是"上限"，实际由 BWE 决定；给高一点不浪费，带宽不够时会自动降。
         val base = when (p.getString("castQuality", "auto")) {
             "smooth" -> Quality(1280, fps, 3000)
-            "hd" -> Quality(1920, fps, 16000)
+            "hd" -> Quality(1920, fps, 20000)
             "uhd" -> Quality(3840, fps, 30000)
-            else -> Quality(2560, fps, 16000)
+            else -> Quality(1920, fps, 20000)
         }
         // 码率可单独覆盖（0 / 空 = 跟随档位）
         val override = p.getString("castBitrate", "auto")?.toIntOrNull() ?: 0
@@ -761,7 +761,7 @@ object CastEngine {
         // H.264 只开放 baseline/CBP（关闭 High profile）：部分机型的硬件解码器
         // 不接受 High profile，会表现为"已连接但一直黑屏"。baseline 全平台可解。
         // H.264 profile：默认 baseline 兼容优先；设置里可切 High Profile（同码率更清晰，约 +10~15% 效率）
-        val highProfile = prefs(ctx).getString("h264Profile", "compat") == "quality"
+        val highProfile = prefs(ctx).getString("h264Profile", "quality") == "quality"
         val encoder = DefaultVideoEncoderFactory(eglBase!!.eglBaseContext, true, highProfile)
         val decoder = DefaultVideoDecoderFactory(eglBase!!.eglBaseContext)
         val builder = PeerConnectionFactory.builder()
