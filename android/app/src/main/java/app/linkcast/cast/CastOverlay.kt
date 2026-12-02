@@ -198,10 +198,22 @@ object CastOverlay {
      * 这是有意的取舍：加 FLAG_SECURE 虽然不会进画面，但观看端会看到一块黑条。
      * 可在「投屏设置」里关闭。
      */
-    @Synchronized
     fun showDanmaku(ctx: Context, name: String, text: String) {
         val p = ctx.getSharedPreferences(PREFS, Context.MODE_PRIVATE)
         if (!p.getBoolean("danmakuOverlay", true)) return
+        showFloatingText(ctx, if (name.isBlank()) text else "$name：$text", 5000)
+    }
+
+    /**
+     * 文件上传请求 / 文件接收提示：不依赖弹幕开关，悬浮窗权限可用时显示 8 秒。
+     * 用户通常正在别的 App 里，看不到 App 内列表，所以和弹幕一样用悬浮提示兜底。
+     */
+    fun showFileNotice(ctx: Context, text: String) {
+        showFloatingText(ctx, "📁 $text", 8000)
+    }
+
+    @Synchronized
+    private fun showFloatingText(ctx: Context, text: String, durationMs: Long) {
         if (!canDraw(ctx)) return
         val app = ctx.applicationContext
         val wm = app.getSystemService(Context.WINDOW_SERVICE) as WindowManager
@@ -220,7 +232,7 @@ object CastOverlay {
                 setColor(Color.parseColor("#CC000000"))
             }
         }.also { danmakuView = it }
-        tv.text = if (name.isBlank()) text else "$name：$text"
+        tv.text = text
 
         if (danmakuWindowManager == null) {
             val params = WindowManager.LayoutParams(
@@ -239,13 +251,13 @@ object CastOverlay {
                 wm.addView(tv, params)
                 danmakuWindowManager = wm
             } catch (t: Throwable) {
-                CastEngine.logPublic("悬浮弹幕显示失败: ${t.message}（请检查悬浮窗权限）")
+                CastEngine.logPublic("悬浮提示显示失败: ${t.message}（请检查悬浮窗权限）")
                 danmakuView = null
                 return
             }
         }
         danmakuHandler.removeCallbacks(hideDanmakuRunnable)
-        danmakuHandler.postDelayed(hideDanmakuRunnable, 5000)
+        danmakuHandler.postDelayed(hideDanmakuRunnable, durationMs)
     }
 
     @Synchronized

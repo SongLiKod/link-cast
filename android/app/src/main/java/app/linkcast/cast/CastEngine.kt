@@ -1092,6 +1092,10 @@ object CastEngine {
                 val peerName = viewers[from]?.optString("deviceName") ?: from
                 if (payload.optString("scope", "input") == "file") {
                     fileUploadPending.add(from)
+                    appCtx?.let {
+                        CastOverlay.showFileNotice(it, "「$peerName」请求上传文件，打开 App 允许")
+                    }
+                    ScreenShareService.notifyFileRequest(from, peerName)
                     main.post { listener?.onFileUploadRequest(from, peerName) }
                 } else {
                     main.post { listener?.onCtrlRequest(from, peerName) }
@@ -1531,6 +1535,7 @@ object CastEngine {
     private fun fileReceiver(peerId: String): FileReceiver? {
         fileReceivers[peerId]?.let { return it }
         val ctx = appCtx ?: return null
+        val fromName = viewers[peerId]?.optString("deviceName") ?: "观看端"
         val created = FileReceiver(
             ctx,
             { text -> channels[peerId]?.get("file")?.let { sendOn(it, text) } },
@@ -1540,6 +1545,12 @@ object CastEngine {
                 receivedFileInfos.add(0, ReceivedFileInfo(name, location, uri, peerId, System.currentTimeMillis()))
                 if (receivedFileInfos.size > 50) receivedFileInfos.removeAt(receivedFileInfos.lastIndex)
                 log("[$peerId] 已保存 $name：$location")
+                CastOverlay.showFileNotice(ctx, "已收到「$fromName」的文件：$name")
+                ScreenShareService.notifyFileReceived(name, fromName)
+            },
+            onStarted = { name ->
+                CastOverlay.showFileNotice(ctx, "「$fromName」正在发送文件：$name")
+                ScreenShareService.notifyFileStarted(name, fromName)
             },
         )
         fileReceivers[peerId] = created

@@ -30,6 +30,7 @@ class FileReceiver(
     private val log: (String) -> Unit,
     private val allowUpload: () -> Boolean = { true },
     private val onSaved: (name: String, location: String, uri: String?) -> Unit = { _, _, _ -> },
+    private val onStarted: (name: String) -> Unit = {},
 ) {
 
     private data class Saved(val location: String, val uri: String)
@@ -105,6 +106,7 @@ class FileReceiver(
         pending[fileId] = Pending(f, temp, out, digest, 0, -1)
         ack(fileId, true, null)
         log("开始接收 $name（$size B / $totalChunks 片）")
+        onStarted(name)
     }
 
     private fun ack(fileId: String, ok: Boolean, reason: String?) {

@@ -2,6 +2,7 @@ package app.linkcast.cast
 
 import android.annotation.SuppressLint
 import android.app.Activity
+import android.app.DownloadManager
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -29,10 +30,14 @@ class ScreenShareService : Service() {
 
     companion object {
         const val CHANNEL_ID = "linkcast_cast"
+        const val FILE_CHANNEL_ID = "linkcast_file_events"
         const val NOTIF_ID = 42
         private const val NOTIF_INTERRUPTED_ID = 43
+        private const val NOTIF_FILE_REQUEST_ID = 44
+        private const val NOTIF_FILE_EVENT_ID = 45
         /** 通知栏「发弹幕」直接回复的 RemoteInput key */
         private const val KEY_DANMAKU = "linkcast_danmaku_reply"
+        private const val EXTRA_DEVICE_ID = "linkcast_device_id"
 
         /** 当前服务实例（用于把最新弹幕更新到常驻通知，作为悬浮窗不可用时的兜底） */
         @Volatile
@@ -45,6 +50,23 @@ class ScreenShareService : Service() {
         fun updateDanmaku(name: String, text: String) {
             lastDanmaku = if (name.isBlank()) text else "$name：$text"
             instance?.let { svc -> svc.main.post { svc.refreshNotification() } }
+        }
+
+        /** 观看端请求上传文件：高优先级通知，通知栏里可直接允许/拒绝 */
+        fun notifyFileRequest(deviceId: String, deviceName: String) {
+            instance?.main?.post { instance?.showFileRequest(deviceId, deviceName) }
+        }
+
+        fun notifyFileStarted(name: String, fromName: String) {
+            instance?.main?.post {
+                instance?.showFileEvent("正在接收文件", "「$fromName」正在发送：$name", false)
+            }
+        }
+
+        fun notifyFileReceived(name: String, fromName: String) {
+            instance?.main?.post {
+                instance?.showFileEvent("已收到文件", "「$fromName」发送的 $name 已保存到下载目录", true)
+            }
         }
     }
 
@@ -153,6 +175,17 @@ class ScreenShareService : Service() {
             startForeground(NOTIF_ID, buildNotification())
         }
 
+        // 通知栏「允许/拒绝上传文件」
+        val action = intent?.action
+        if (action == ACTION_FILE_ALLOW || action == ACTION_FILE_DENY) {
+            val deviceId = intent.getStringExtra(EXTRA_DEVICE_ID).orEmpty()
+            if (deviceId.isNotEmpty()) {
+                CastEngine.respondFileUpload(deviceId, action == ACTION_FILE_ALLOW)
+            }
+            getSystemService(NotificationManager::class.java).cancel(NOTIF_FILE_REQUEST_ID)
+            return START_STICKY
+        }
+
         // 系统重启服务但没有有效采集授权：提示用户重新开始，而不是静默失败
         if (intent == null) {
             CastOverlay.hide()
@@ -246,6 +279,16 @@ class ScreenShareService : Service() {
             channel.setShowBadge(false)
             val nm = getSystemService(NotificationManager::class.java)
             nm.createNotificationChannel(channel)
+            val fileChannel = NotificationChannel(
+                FILE_CHANNEL_ID,
+                "文件传输提醒",
+                NotificationManager.IMPORTANCE_HIGH,
+            ).apply {
+                description = "观看端请求上传文件 / 文件接收完成"
+                enableVibration(true)
+                setShowBadge(true)
+            }
+            nm.createNotificationChannel(fileChannel)
         }
     }
 
@@ -261,6 +304,87 @@ class ScreenShareService : Service() {
         runCatching {
             getSystemService(NotificationManager::class.java).notify(NOTIF_ID, buildNotification())
         }
+    }
+
+    private fun showFileRequest(deviceId: String, deviceName: String) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val open = PendingIntent.getActivity(
+            this,
+            70,
+            Intent(this, FilePanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val allow = PendingIntent.getService(
+            this,
+            71,
+            Intent(this, ScreenShareService::class.java)
+                .setAction(ACTION_FILE_ALLOW)
+                .putExtra(EXTRA_DEVICE_ID, deviceId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val deny = PendingIntent.getService(
+            this,
+            72,
+            Intent(this, ScreenShareService::class.java)
+                .setAction(ACTION_FILE_DENY)
+                .putExtra(EXTRA_DEVICE_ID, deviceId),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val text = "「$deviceName」请求上传文件，允许后才能发送"
+        val notification = fileNotificationBuilder()
+            .setContentTitle("观看端请求上传文件")
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(open)
+            .setCategory(Notification.CATEGORY_MESSAGE)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+            .addAction(Notification.Action.Builder(null, "允许", allow).build())
+            .addAction(Notification.Action.Builder(null, "拒绝", deny).build())
+            .build()
+        runCatching { nm.notify(NOTIF_FILE_REQUEST_ID, notification) }
+    }
+
+    private fun showFileEvent(title: String, text: String, received: Boolean) {
+        val nm = getSystemService(NotificationManager::class.java)
+        val openApp = PendingIntent.getActivity(
+            this,
+            73,
+            Intent(this, FilePanelActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+        )
+        val builder = fileNotificationBuilder()
+            .setContentTitle(title)
+            .setContentText(text)
+            .setStyle(Notification.BigTextStyle().bigText(text))
+            .setContentIntent(openApp)
+            .setAutoCancel(true)
+            .setOnlyAlertOnce(false)
+        if (received) {
+            val openDownloads = PendingIntent.getActivity(
+                this,
+                74,
+                Intent(DownloadManager.ACTION_VIEW_DOWNLOADS).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK),
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+            )
+            builder.addAction(Notification.Action.Builder(null, "打开下载目录", openDownloads).build())
+        }
+        runCatching { nm.notify(NOTIF_FILE_EVENT_ID, builder.build()) }
+    }
+
+    private fun fileNotificationBuilder(): Notification.Builder {
+        val builder = if (Build.VERSION.SDK_INT >= 26) {
+            Notification.Builder(this, FILE_CHANNEL_ID)
+        } else {
+            @Suppress("DEPRECATION")
+            Notification.Builder(this).apply {
+                setPriority(Notification.PRIORITY_HIGH)
+                setDefaults(Notification.DEFAULT_ALL)
+            }
+        }
+        return builder
+            .setSmallIcon(android.R.drawable.stat_sys_download)
+            .setColor(getColor(R.color.lc_primary))
     }
 
     private fun buildNotification(): Notification {
@@ -328,4 +452,6 @@ class ScreenShareService : Service() {
 
     private val ACTION_STOP = "app.linkcast.cast.STOP"
     private val ACTION_DANMAKU = "app.linkcast.cast.DANMAKU"
+    private val ACTION_FILE_ALLOW = "app.linkcast.cast.FILE_ALLOW"
+    private val ACTION_FILE_DENY = "app.linkcast.cast.FILE_DENY"
 }
