@@ -25,6 +25,8 @@ process.on("unhandledRejection", (err) => {
 app.commandLine.appendSwitch("disable-features", "WebRtcHideLocalIpsWithMdns");
 
 const SIGNAL_PORT = 8787;
+/** 固定网页端口：让 localStorage（服务器设置等）在重启后仍然保留；被占用时退回随机端口 */
+const WEB_PORT = Number(process.env.LINKCAST_WEB_PORT || 8790);
 const isDev = !app.isPackaged;
 const WEB_ROOT = isDev
   ? path.join(__dirname, "..", "web", "dist")
@@ -84,18 +86,38 @@ function serveStatic(req, res) {
   }
 }
 
-function startWebServer() {
+function listenWeb(port) {
   return new Promise((resolve, reject) => {
-    if (!fs.existsSync(path.join(WEB_ROOT, "index.html"))) {
-      reject(new Error(`未找到 Web 构建产物：${WEB_ROOT}`));
-      return;
-    }
-    webServer = http.createServer(serveStatic);
-    webServer.once("error", reject);
-    webServer.listen(0, "0.0.0.0", () => {
-      resolve(webServer.address().port);
+    const server = http.createServer(serveStatic);
+    const onError = (err) => {
+      try {
+        server.close();
+      } catch {
+        /* noop */
+      }
+      reject(err);
+    };
+    server.once("error", onError);
+    server.listen(port, "0.0.0.0", () => {
+      server.off("error", onError);
+      webServer = server;
+      resolve(server.address().port);
     });
   });
+}
+
+async function startWebServer() {
+  if (!fs.existsSync(path.join(WEB_ROOT, "index.html"))) {
+    throw new Error(`未找到 Web 构建产物：${WEB_ROOT}`);
+  }
+  try {
+    return await listenWeb(WEB_PORT);
+  } catch (err) {
+    if (err?.code !== "EADDRINUSE") throw err;
+    fileLog(`web port ${WEB_PORT} busy, fallback random`);
+    console.warn(`[linkcast] 网页端口 ${WEB_PORT} 被占用，改用随机端口（服务器设置可能不会跨重启保留）`);
+    return await listenWeb(0);
+  }
 }
 
 function probeExistingSignal() {

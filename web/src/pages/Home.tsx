@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { navigate } from "../lib/device";
 import { fetchNetInfo, type NetInfo } from "../lib/net";
 import { useActiveRoom } from "../lib/activeRoom";
+import { getSignalOverride } from "../lib/device";
 
 /** 首页：三步连接引导 + 创建/加入入口 + 可访问地址（IPv4/IPv6/域名） */
 export function HomePage() {
@@ -9,21 +10,30 @@ export function HomePage() {
   const [net, setNet] = useState<NetInfo | null>(null);
   const [copied, setCopied] = useState<string | null>(null);
   const [showLinkLocal, setShowLinkLocal] = useState(false);
+  const [netLoaded, setNetLoaded] = useState(false);
   const active = useActiveRoom();
+  const customSignal = getSignalOverride();
 
   useEffect(() => {
     let alive = true;
     const load = () => {
       void fetchNetInfo().then((n) => {
-        if (alive) setNet(n);
+        if (alive) {
+          setNet(n);
+          setNetLoaded(true);
+        }
       });
     };
     load();
-    // 网络切换（插网线/连 Wi-Fi）后地址会变，定期刷新
+    // 网络切换（插网线/换 Wi-Fi）后地址会变，定期刷新
     const timer = setInterval(load, 15_000);
+    // 在「服务器设置」里切换服务器后，立即重新读取该服务器的地址
+    const onServerChanged = () => load();
+    window.addEventListener("linkcast:server-changed", onServerChanged);
     return () => {
       alive = false;
       clearInterval(timer);
+      window.removeEventListener("linkcast:server-changed", onServerChanged);
     };
   }, []);
 
@@ -101,6 +111,11 @@ export function HomePage() {
               加入投屏
             </button>
           </div>
+
+          <div className="caption" style={{ marginTop: 10 }}>
+            当前服务器：{customSignal ? <code>{customSignal}</code> : "自动（本机）"}
+            {customSignal ? "（在右上角「服务器」里修改）" : "（要连接另一台电脑，点右上角「服务器」）"}
+          </div>
         </div>
 
         <div className="card">
@@ -117,11 +132,18 @@ export function HomePage() {
         </div>
 
         <div className="card home-net-card">
-          <div className="card-title">本机可访问地址</div>
+          <div className="card-title">{customSignal ? "当前服务器的可访问地址" : "本机可访问地址"}</div>
           <p className="caption" style={{ margin: "0 0 8px" }}>
-            观看端用下面的任一地址都能打开本页；手机 App 的「电脑地址」填 IP 或 IPv6 均可。
+            {customSignal
+              ? `信令服务器：${customSignal}。观看端用下面的任一地址都能打开；手机 App 的「电脑地址」填对应 IP 或 IPv6。`
+              : "观看端用下面的任一地址都能打开本页；手机 App 的「电脑地址」填 IP 或 IPv6 均可。"}
           </p>
-          {!net && <div className="caption">正在读取网卡地址…（需要信令服务在运行）</div>}
+          {!net && !netLoaded && <div className="caption">正在读取网卡地址…（需要信令服务在运行）</div>}
+          {!net && netLoaded && (
+            <div className="caption" style={{ color: "var(--color-danger)" }}>
+              无法连接当前信令服务器，请检查右上角「服务器」设置，或确认那台电脑已启动 LinkCast 服务。
+            </div>
+          )}
           {net && net.addresses.length === 0 && <div className="caption">未检测到可用的局域网地址</div>}
           {net && net.addresses.length > 0 && (
             <div className="stack" style={{ gap: 8 }}>

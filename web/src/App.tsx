@@ -5,6 +5,7 @@ import { HomePage } from "./pages/Home";
 import { SenderPage } from "./pages/Sender";
 import { ReceiverPage } from "./pages/Receiver";
 import { ConfirmHost } from "./components/ConfirmHost";
+import { ServerSettings } from "./components/ServerSettings";
 import "./styles/tokens.css";
 import "./styles/app.css";
 
@@ -81,6 +82,7 @@ export function App() {
           </button>
         </nav>
         <div className="app-sub">
+          <ServerSettings />
           <button
             type="button"
             className="icon-btn"
