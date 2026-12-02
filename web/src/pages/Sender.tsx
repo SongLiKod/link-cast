@@ -641,6 +641,11 @@ export function SenderPage() {
     roomRef.current = null;
     setRoom(null);
     setPendingPeers([]);
+    setFileJobs([]);
+    setPendingFile(null);
+    setSelectedTargets([]);
+    fileIndexRef.current.clear();
+    fileProgressRef.current.clear();
     toast("已结束投屏", "info");
     navigate("/");
   }

@@ -1805,6 +1805,9 @@ hr.sep {
   display: flex;
   flex-direction: column;
   gap: 10px;
+  max-height: 380px;
+  overflow: auto;
+  padding-right: 2px;
 }
 .file-job {
   padding: 12px;

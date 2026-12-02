@@ -193,6 +193,9 @@ class FileReceiver(
             fail(fileId, p, "保存到下载目录失败（存储权限不足？）")
             return
         }
+        // 告知发送端：已完整收到并已保存（Android 端自动落盘到「下载」）
+        send(JSONObject().put("ch", "file").put("t", "received").put("fileId", fileId).toString())
+        send(JSONObject().put("ch", "file").put("t", "downloaded").put("fileId", fileId).toString())
         log("已保存 $name → $saved")
     }
 
