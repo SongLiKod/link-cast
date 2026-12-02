@@ -875,38 +875,40 @@ export function SenderPage() {
     if (fileInputRef.current) fileInputRef.current.value = "";
   }
 
-  /** 每个接收人串行发送（同一 PeerConnection 同时只能传一个文件） */
+  /** 同一任务内并发发给多个接收人；任务之间串行，避免同一 PeerConnection 同时传两个文件 */
   function enqueueFileJob(job: FileJob, file: File): void {
     fileSendQueueRef.current = fileSendQueueRef.current
       .then(async () => {
-        for (const target of job.targets) {
-          const link = linksRef.current.get(target.deviceId);
-          if (!link || !link.session.channelReady) {
-            updateFileTarget(job.id, target.deviceId, { state: "failed", error: "观看端已断开或数据通道未就绪" });
-            continue;
-          }
-          const fileId = `${job.id}_${target.deviceId}`.slice(0, 120);
-          fileIndexRef.current.set(fileId, { jobId: job.id, deviceId: target.deviceId });
-          fileProgressRef.current.set(fileId, 0);
-          updateFileTarget(job.id, target.deviceId, { state: "waiting", progress: 0, fileId, error: undefined });
-          try {
-            await link.transfer.send(file, fileId);
-            // 回执可能比 send() 先到：不要用「已发送」覆盖「已接收/已下载」
-            updateFileTarget(job.id, target.deviceId, (current) =>
-              current.state === "received" || current.state === "downloaded"
-                ? current
-                : { ...current, state: "sent", progress: 1 },
-            );
-          } catch (err) {
-            const message = (err as Error).message;
-            const state: FileTargetState = /拒绝/.test(message)
-              ? "rejected"
-              : /未确认/.test(message)
-                ? "timeout"
-                : "failed";
-            updateFileTarget(job.id, target.deviceId, { state, error: message });
-          }
-        }
+        await Promise.all(
+          job.targets.map(async (target) => {
+            const link = linksRef.current.get(target.deviceId);
+            if (!link || !link.session.channelReady) {
+              updateFileTarget(job.id, target.deviceId, { state: "failed", error: "观看端已断开或数据通道未就绪" });
+              return;
+            }
+            const fileId = `${job.id}_${target.deviceId}`.slice(0, 120);
+            fileIndexRef.current.set(fileId, { jobId: job.id, deviceId: target.deviceId });
+            fileProgressRef.current.set(fileId, 0);
+            updateFileTarget(job.id, target.deviceId, { state: "waiting", progress: 0, fileId, error: undefined });
+            try {
+              await link.transfer.send(file, fileId);
+              // 回执可能比 send() 先到：不要用「已发送」覆盖「已接收/已下载」
+              updateFileTarget(job.id, target.deviceId, (current) =>
+                current.state === "received" || current.state === "downloaded"
+                  ? current
+                  : { ...current, state: "sent", progress: 1 },
+              );
+            } catch (err) {
+              const message = (err as Error).message;
+              const state: FileTargetState = /拒绝/.test(message)
+                ? "rejected"
+                : /未确认/.test(message)
+                  ? "timeout"
+                  : "failed";
+              updateFileTarget(job.id, target.deviceId, { state, error: message });
+            }
+          }),
+        );
       })
       .catch(() => undefined);
     toast(`已加入发送队列：${job.name}（${job.targets.length} 人）`, "info");
