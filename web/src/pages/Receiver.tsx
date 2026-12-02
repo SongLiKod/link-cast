@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-02-4";
+const WEB_BUILD = "web-2026-12-02-5";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -104,6 +104,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [ctrlActive, setCtrlActive] = useState(false);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
   const [outFileProg, setOutFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [recvDragOver, setRecvDragOver] = useState(false);
+  const recvFileInputRef = useRef<HTMLInputElement | null>(null);
   const [fileOffers, setFileOffers] = useState<IncomingFileOffer[]>([]);
   const [receivedFiles, setReceivedFiles] = useState<ReceivedFile[]>([]);
   const [filePanelOpen, setFilePanelOpen] = useState(false);
@@ -1800,9 +1802,66 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             <span className="tag warning">发送端不支持被控（能力边界）</span>
           )}
           <span className="spacer" />
-          <label className="field" style={{ minWidth: 220 }}>
-            发送文件给发送端
+          <button type="button" className="btn btn-sm" onClick={() => setFilePanelOpen(true)}>
+            📁 收到的文件{receivedFiles.length > 0 ? ` (${receivedFiles.length})` : ""}
+          </button>
+        </div>
+      </div>
+
+      <div className="card">
+        <div className="card-title">
+          文件传输
+          {receivedFiles.length > 0 && (
+            <span className={`tag ${undownloadedFiles > 0 ? "warning" : "success"}`}>
+              {undownloadedFiles > 0 ? `${undownloadedFiles} 个待保存` : `${receivedFiles.length} 个已下载`}
+            </span>
+          )}
+        </div>
+        <div className="file-section">
+          <div className="file-section-head">
+            <div>
+              <div className="file-section-title">发送文件给发送端</div>
+              <div className="caption">拖拽或选择文件；发送端接收后会保存到它的下载目录。</div>
+            </div>
+          </div>
+          <div
+            className={`file-drop ${recvDragOver ? "drag" : ""}`}
+            role="button"
+            tabIndex={0}
+            onClick={() => recvFileInputRef.current?.click()}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") recvFileInputRef.current?.click();
+            }}
+            onDragOver={(e) => {
+              e.preventDefault();
+              setRecvDragOver(true);
+            }}
+            onDragLeave={() => setRecvDragOver(false)}
+            onDrop={(e) => {
+              e.preventDefault();
+              setRecvDragOver(false);
+              const f = e.dataTransfer.files?.[0];
+              if (f) void sendFile(f);
+            }}
+          >
+            <div className="file-drop-icon">↑</div>
+            <div className="file-drop-text">
+              <strong>选择文件</strong> <span>或拖到这里</span>
+              <div className="caption">发送给当前发送端</div>
+            </div>
+            <button
+              type="button"
+              className="btn btn-sm"
+              onClick={(e) => {
+                e.stopPropagation();
+                recvFileInputRef.current?.click();
+              }}
+            >
+              浏览…
+            </button>
             <input
+              ref={recvFileInputRef}
+              className="file-input-hidden"
               type="file"
               onChange={(e) => {
                 const f = e.target.files?.[0];
@@ -1810,19 +1869,52 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                 e.target.value = "";
               }}
             />
-          </label>
-        </div>
-        {outFileProg && (
-          <div style={{ marginTop: 8 }}>
-            <div className="caption">
-              正在发送 {outFileProg.name} · <span className="num">{formatBytes(outFileProg.sent)}</span> /{" "}
-              <span className="num">{formatBytes(outFileProg.total)}</span>
-            </div>
-            <div className="progress">
-              <i style={{ width: `${outFileProg.total ? (outFileProg.sent / outFileProg.total) * 100 : 0}%` }} />
-            </div>
           </div>
-        )}
+          {outFileProg && (
+            <div className="file-out-progress">
+              <div className="caption">
+                正在发送 {outFileProg.name} · <span className="num">{formatBytes(outFileProg.sent)}</span> /{" "}
+                <span className="num">{formatBytes(outFileProg.total)}</span>
+              </div>
+              <div className="progress">
+                <i style={{ width: `${outFileProg.total ? (outFileProg.sent / outFileProg.total) * 100 : 0}%` }} />
+              </div>
+            </div>
+          )}
+          {receivedFiles.length > 0 && (
+            <div className="file-received-strip">
+              <div className="row" style={{ justifyContent: "space-between" }}>
+                <span className="caption">收到的文件</span>
+                <button type="button" className="btn btn-sm btn-ghost" onClick={() => setFilePanelOpen(true)}>
+                  查看全部
+                </button>
+              </div>
+              <div className="file-list">
+                {receivedFiles.slice(0, 3).map((f) => (
+                  <div className="file-list-item" key={f.key}>
+                    <span className="file-item-icon small">FILE</span>
+                    <div className="file-list-main">
+                      <div className="file-list-name" title={f.name}>
+                        {f.name}
+                      </div>
+                      <div className="caption">
+                        {formatBytes(f.size)} · 来自 {f.fromName}
+                        {f.downloaded ? " · 已保存" : f.reminded ? " · 对方提醒下载" : ""}
+                      </div>
+                    </div>
+                    {f.downloaded ? (
+                      <span className="tag success">已下载</span>
+                    ) : (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadReceivedFile(f)}>
+                        保存文件
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
 
       <div className="grid-2">

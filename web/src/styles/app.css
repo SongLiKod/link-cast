@@ -1957,6 +1957,23 @@ hr.sep {
   border-radius: 12px;
   background: var(--color-primary-soft);
 }
+.file-out-progress {
+  margin-top: 10px;
+  padding: 10px 12px;
+  border: 1px solid var(--border-line);
+  border-radius: 12px;
+  background: var(--bg-soft);
+}
+.file-received-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding-top: 10px;
+  border-top: 1px dashed var(--border-line);
+}
+.file-received-strip .file-list {
+  max-height: 220px;
+}
 @media (max-width: 640px) {
   .file-drop {
     align-items: flex-start;

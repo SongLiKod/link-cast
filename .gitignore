@@ -9,3 +9,4 @@ release/
 desktop/signal.cjs
 test-results/
 playwright-report/
+release-final/
