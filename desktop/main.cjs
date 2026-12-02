@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, desktopCapturer, dialog, session } = require("electron");
+const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, session, shell } = require("electron");
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -52,6 +52,39 @@ let win = null;
 let signalApp = null;
 let signalPort = SIGNAL_PORT;
 let webServer = null;
+let lastDownload = null;
+
+function uniqueDownloadPath(name) {
+  const dir = app.getPath("downloads");
+  const safe = path.basename(name || "linkcast-download");
+  const ext = path.extname(safe);
+  const base = path.basename(safe, ext);
+  let target = path.join(dir, safe);
+  let n = 1;
+  while (fs.existsSync(target)) target = path.join(dir, `${base} (${n++})${ext}`);
+  return target;
+}
+
+/** 记录 Chromium 实际保存路径，供接收页显示「已保存到…」和打开所在文件夹 */
+function setupDownloads() {
+  session.defaultSession.on("will-download", (_event, item) => {
+    try {
+      const target = uniqueDownloadPath(item.getFilename());
+      item.setSavePath(target);
+      const originalName = item.getFilename() || path.basename(target);
+      item.once("done", (_e, state) => {
+        if (state !== "completed") return;
+        lastDownload = { fileName: originalName, path: target };
+        for (const w of BrowserWindow.getAllWindows()) {
+          w.webContents.send("linkcast:download-done", lastDownload);
+        }
+        fileLog(`download saved ${target}`);
+      });
+    } catch (err) {
+      fileLog(`will-download failed: ${err?.message || err}`);
+    }
+  });
+}
 
 function lanAddress() {
   for (const nets of Object.values(os.networkInterfaces())) {
@@ -179,6 +212,7 @@ async function startSignalServer() {
 }
 
 async function createWindow() {
+  setupDownloads();
   const webPort = await startWebServer();
   const receiverBase = `http://${lanAddress()}:${webPort}`;
   const signalingUrl = `ws://127.0.0.1:${signalPort}`;
@@ -247,6 +281,18 @@ if (!gotLock) {
   app.whenReady().then(async () => {
     Menu.setApplicationMenu(null);
     app.setAppUserModelId("app.linkcast.desktop");
+    ipcMain.handle("linkcast:last-download", () => lastDownload);
+    ipcMain.handle("linkcast:show-item", (_event, filePath) => {
+      if (typeof filePath === "string" && filePath && fs.existsSync(filePath)) {
+        shell.showItemInFolder(filePath);
+      }
+    });
+    ipcMain.handle("linkcast:open-path", async (_event, filePath) => {
+      if (typeof filePath === "string" && filePath && fs.existsSync(filePath)) {
+        return shell.openPath(filePath);
+      }
+      return "未找到文件";
+    });
     try {
       await startSignalServer();
     } catch (err) {

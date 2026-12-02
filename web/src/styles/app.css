@@ -1935,6 +1935,13 @@ hr.sep {
   font-size: 13px;
   font-weight: 600;
 }
+.file-list-actions {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+}
 .file-offer-card {
   display: flex;
   align-items: center;

@@ -9,6 +9,12 @@ import { PeerSession, defaultIceServers, turnIceServers } from "../lib/peerSessi
 import { attachControlCapture, ControlInbox } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, screenshot, formatBytes, formatDuration } from "../lib/recorder";
+import {
+  isDesktopDownloads,
+  openDownloadedFile,
+  revealDownloadedFile,
+  subscribeDownloadDone,
+} from "../lib/desktopDownloads";
 import { StatsSampler, type StatsSample } from "../lib/stats";
 import { getDeviceId, getDeviceName, getViewerDeviceId } from "../lib/device";
 import { confirmDialog } from "../lib/confirm";
@@ -35,7 +41,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-02-7";
+const WEB_BUILD = "web-2026-12-02-8";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -75,6 +81,8 @@ interface ReceivedFile {
   receivedAt: number;
   downloaded: boolean;
   reminded?: boolean;
+  /** Windows 桌面端实际保存路径（浏览器里为空） */
+  savedPath?: string;
   transfer: FileTransfer;
 }
 
@@ -186,6 +194,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   useEffect(() => {
     activeRef.current = ctrlActive;
   }, [ctrlActive]);
+
+  // 桌面端下载完成后回传真实保存路径（用于显示目录/打开文件）
+  useEffect(() => {
+    return subscribeDownloadDone((info) => {
+      setReceivedFiles((prev) =>
+        prev.map((f) => (f.name === info.fileName && !f.savedPath ? { ...f, savedPath: info.path, downloaded: true } : f)),
+      );
+      toast(`已保存到 ${info.path}`, "success", 7000);
+    });
+  }, []);
 
   // ---- 加入流程 ----
   /** 记录最近一次加入使用的密码，信令重连后原样重入（§6.5 恢复） */
@@ -1255,7 +1273,34 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     downloadBlob(file.blob, file.name);
     file.transfer.notifyDownloaded(file.fileId);
     setReceivedFiles((prev) => prev.map((f) => (f.key === file.key ? { ...f, downloaded: true } : f)));
-    toast(`已保存 ${file.name}`, "success");
+    toast(
+      isDesktopDownloads() ? `已保存 ${file.name}` : `已保存 ${file.name}（浏览器默认下载目录）`,
+      "success",
+    );
+  }
+
+  /** 接收到的文件：保存 / 打开 / 打开所在文件夹 */
+  function receivedFileActions(file: ReceivedFile) {
+    if (!file.downloaded) {
+      return (
+        <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadReceivedFile(file)}>
+          保存文件
+        </button>
+      );
+    }
+    return (
+      <div className="file-list-actions">
+        <span className="tag success">已下载</span>
+        <button type="button" className="btn btn-sm" onClick={() => openDownloadedFile(file.blob, file.savedPath)}>
+          打开文件
+        </button>
+        {file.savedPath && (
+          <button type="button" className="btn btn-sm btn-ghost" onClick={() => revealDownloadedFile(file.savedPath!)}>
+            打开所在文件夹
+          </button>
+        )}
+      </div>
+    );
   }
 
   const pendingFileOffer = fileOffers[0] ?? null;
@@ -1963,16 +2008,16 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                       </div>
                       <div className="caption">
                         {formatBytes(f.size)} · 来自 {f.fromName}
-                        {f.downloaded ? " · 已保存" : f.reminded ? " · 对方提醒下载" : ""}
+                        {f.downloaded
+                          ? f.savedPath
+                            ? ` · 已保存：${f.savedPath}`
+                            : " · 已保存到浏览器默认下载目录"
+                          : f.reminded
+                            ? " · 对方提醒下载"
+                            : ""}
                       </div>
                     </div>
-                    {f.downloaded ? (
-                      <span className="tag success">已下载</span>
-                    ) : (
-                      <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadReceivedFile(f)}>
-                        保存文件
-                      </button>
-                    )}
+                    {receivedFileActions(f)}
                   </div>
                 ))}
               </div>
@@ -2051,18 +2096,23 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
                       </div>
                       <div className="caption">
                         {formatBytes(f.size)} · 来自 {f.fromName}
-                        {f.downloaded ? " · 已保存" : f.reminded ? " · 对方提醒下载" : ""}
+                        {f.downloaded
+                          ? f.savedPath
+                            ? ` · 已保存：${f.savedPath}`
+                            : " · 已保存到浏览器默认下载目录"
+                          : f.reminded
+                            ? " · 对方提醒下载"
+                            : ""}
                       </div>
                     </div>
-                    {f.downloaded ? (
-                      <span className="tag success">已下载</span>
-                    ) : (
-                      <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadReceivedFile(f)}>
-                        保存文件
-                      </button>
-                    )}
+                    {receivedFileActions(f)}
                   </div>
                 ))}
+              </div>
+            )}
+            {receivedFiles.some((f) => f.downloaded && !f.savedPath) && !isDesktopDownloads() && (
+              <div className="caption" style={{ marginTop: 8 }}>
+                浏览器会保存到默认下载目录；在下载记录里点「在文件夹中显示」即可找到文件。
               </div>
             )}
             <div className="modal-actions">

@@ -20,6 +20,12 @@ import type { DegradationMode, VideoCodecPreference } from "../lib/peerSession";
 import { ControlInbox, applyControlFrame } from "../lib/control";
 import { FileTransfer } from "../lib/transfer";
 import { StreamRecorder, downloadBlob, formatBytes, formatDuration } from "../lib/recorder";
+import {
+  isDesktopDownloads,
+  openDownloadedFile,
+  revealDownloadedFile,
+  subscribeDownloadDone,
+} from "../lib/desktopDownloads";
 import { sampleOutbound, StatsSampler } from "../lib/stats";
 import {
   getDeviceId,
@@ -115,6 +121,16 @@ interface FileJob {
   targets: FileTarget[];
 }
 
+interface ReceivedUpload {
+  key: string;
+  name: string;
+  size: number;
+  blob: Blob;
+  fromName: string;
+  savedPath?: string;
+  receivedAt: number;
+}
+
 const FILE_STATE_LABEL: Record<FileTargetState, string> = {
   queued: "排队中",
   waiting: "等待对方接受",
@@ -168,6 +184,7 @@ export function SenderPage() {
   const [fileDragOver, setFileDragOver] = useState(false);
   const [fileUploadPending, setFileUploadPending] = useState<string[]>([]);
   const [fileUploadGranted, setFileUploadGranted] = useState<string[]>([]);
+  const [receivedUploads, setReceivedUploads] = useState<ReceivedUpload[]>([]);
   const fileUploadGrantedRef = useRef<Set<string>>(new Set());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
   /** fileId → 该次发送对应的文件任务/接收人（用于关联进度与回执） */
@@ -216,6 +233,15 @@ export function SenderPage() {
   useEffect(() => {
     fileUploadGrantedRef.current = new Set(fileUploadGranted);
   }, [fileUploadGranted]);
+
+  useEffect(() => {
+    return subscribeDownloadDone((info) => {
+      setReceivedUploads((prev) =>
+        prev.map((u) => (u.name === info.fileName && !u.savedPath ? { ...u, savedPath: info.path } : u)),
+      );
+      toast(`已保存到 ${info.path}`, "success", 7000);
+    });
+  }, []);
 
   // 把「当前房间」同步到全局：切到首页再回来不会丢会话，首页也能提示"正在投屏"
   useEffect(() => {
@@ -434,8 +460,14 @@ export function SenderPage() {
         ack(true);
       },
       onFile: (blob, info) => {
-        toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），已保存到本地`, "success");
+        const fromName = roomRef.current?.peers.find((p) => p.deviceId === peerId)?.deviceName ?? "观看端";
+        const key = `${peerId}:${info.fileId}`;
+        setReceivedUploads((prev) => [
+          { key, name: info.name, size: info.size, blob, fromName, receivedAt: Date.now() },
+          ...prev.filter((u) => u.key !== key),
+        ]);
         downloadBlob(blob, info.name);
+        toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），已保存到本地`, "success");
       },
       onAbort: (id, reason) => {
         // 自己发出的文件：更新任务状态；观看端发来的文件：只提示
@@ -669,6 +701,7 @@ export function SenderPage() {
     setSelectedTargets([]);
     setFileUploadPending([]);
     setFileUploadGranted([]);
+    setReceivedUploads([]);
     fileUploadGrantedRef.current.clear();
     fileIndexRef.current.clear();
     fileProgressRef.current.clear();
@@ -977,6 +1010,25 @@ export function SenderPage() {
     }
     updateFileTarget(job.id, target.deviceId, { remindedAt: Date.now() });
     toast(`已提醒「${target.name}」下载 ${job.name}`, "success");
+  }
+
+  function receivedUploadActions(upload: ReceivedUpload) {
+    return (
+      <div className="file-list-actions">
+        <button type="button" className="btn btn-sm" onClick={() => openDownloadedFile(upload.blob, upload.savedPath)}>
+          打开文件
+        </button>
+        {upload.savedPath && (
+          <button
+            type="button"
+            className="btn btn-sm btn-ghost"
+            onClick={() => revealDownloadedFile(upload.savedPath!)}
+          >
+            打开所在文件夹
+          </button>
+        )}
+      </div>
+    );
   }
 
   // ---- 控制授权（FR-CTRL）----
@@ -1564,6 +1616,32 @@ export function SenderPage() {
                       </div>
                     );
                   })}
+                </div>
+              )}
+
+              {receivedUploads.length > 0 && (
+                <div className="file-received-strip">
+                  <div className="row" style={{ justifyContent: "space-between" }}>
+                    <span className="caption">观看端发来的文件</span>
+                    {!isDesktopDownloads() && <span className="caption">保存到浏览器默认下载目录</span>}
+                  </div>
+                  <div className="file-list">
+                    {receivedUploads.map((u) => (
+                      <div className="file-list-item" key={u.key}>
+                        <span className="file-item-icon small">FILE</span>
+                        <div className="file-list-main">
+                          <div className="file-list-name" title={u.name}>
+                            {u.name}
+                          </div>
+                          <div className="caption">
+                            {formatBytes(u.size)} · 来自 {u.fromName}
+                            {u.savedPath ? ` · 已保存：${u.savedPath}` : " · 已保存到默认下载目录"}
+                          </div>
+                        </div>
+                        {receivedUploadActions(u)}
+                      </div>
+                    ))}
+                  </div>
                 </div>
               )}
             </div>
