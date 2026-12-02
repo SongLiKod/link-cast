@@ -27,6 +27,8 @@ class FileReceiver(
     private val ctx: Context,
     private val send: (String) -> Unit,
     private val log: (String) -> Unit,
+    private val allowUpload: () -> Boolean = { true },
+    private val onSaved: (name: String, location: String) -> Unit = { _, _ -> },
 ) {
 
     private class Pending(
@@ -67,6 +69,11 @@ class FileReceiver(
         fun reject(reason: String) {
             ack(fileId, false, reason)
             log("拒绝文件 $name：$reason")
+        }
+
+        if (!allowUpload()) {
+            reject("房主尚未允许该设备上传文件")
+            return
         }
 
         if (pending.containsKey(fileId)) {
@@ -196,6 +203,7 @@ class FileReceiver(
         // 告知发送端：已完整收到并已保存（Android 端自动落盘到「下载」）
         send(JSONObject().put("ch", "file").put("t", "received").put("fileId", fileId).toString())
         send(JSONObject().put("ch", "file").put("t", "downloaded").put("fileId", fileId).toString())
+        onSaved(name, saved)
         log("已保存 $name → $saved")
     }
 

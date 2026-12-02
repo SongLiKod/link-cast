@@ -179,6 +179,21 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvRtt = findViewById(R.id.tvRtt)
         tvCodec = findViewById(R.id.tvCodec)
         roomCard = findViewById(R.id.roomCard)
+        (roomCard as? LinearLayout)?.let { card ->
+            val btnFiles = Button(this).apply {
+                text = "📁 文件（发送/权限）"
+                textSize = 13f
+                isAllCaps = false
+                setOnClickListener {
+                    if (CastEngine.isRunning()) {
+                        startActivity(Intent(this@MainActivity, FilePanelActivity::class.java))
+                    } else {
+                        Toast.makeText(this@MainActivity, "开始投屏后可管理文件", Toast.LENGTH_SHORT).show()
+                    }
+                }
+            }
+            card.addView(btnFiles, 1)
+        }
         tvRoomCode = findViewById(R.id.tvRoomCode)
         tvRoomAge = findViewById(R.id.tvRoomAge)
         ivQr = findViewById(R.id.ivQr)
@@ -1101,6 +1116,17 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                     .show()
             }
             .setPositiveButton("关闭", null)
+            .show()
+    }
+
+    override fun onFileUploadRequest(fromId: String, fromName: String) {
+        AlertDialog.Builder(this)
+            .setTitle("上传文件请求")
+            .setMessage("「$fromName」请求上传文件到本机。\n\n允许后，对方才能在文件面板里选择文件发送给你。")
+            .setPositiveButton("允许") { _, _ -> CastEngine.respondFileUpload(fromId, true) }
+            .setNegativeButton("拒绝") { _, _ -> CastEngine.respondFileUpload(fromId, false) }
+            .setOnCancelListener { CastEngine.respondFileUpload(fromId, false) }
+            .setCancelable(true)
             .show()
     }
 

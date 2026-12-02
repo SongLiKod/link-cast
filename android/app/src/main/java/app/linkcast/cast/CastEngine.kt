@@ -5,8 +5,10 @@ import android.content.Intent
 import android.graphics.Bitmap
 import android.media.projection.MediaProjection
 import android.hardware.display.VirtualDisplay
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.provider.OpenableColumns
 import org.json.JSONObject
 import org.webrtc.CapturerObserver
 import org.webrtc.CandidatePairChangeEvent
@@ -32,6 +34,7 @@ import org.webrtc.VideoFrame
 import org.webrtc.VideoSource
 import org.webrtc.VideoTrack
 import java.nio.ByteBuffer
+import java.io.File
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -51,6 +54,17 @@ object CastEngine {
 
     const val STREAM_ID = "linkcast_screen"
 
+    data class OutgoingFileStatus(
+        val fileName: String,
+        val targetId: String,
+        val targetName: String,
+        val state: String,
+        val progress: Int,
+        val error: String?,
+    )
+
+    data class ReceivedFileInfo(val name: String, val location: String, val at: Long)
+
     interface Listener {
         fun onSignalStatus(status: String)
         fun onRoomReady(roomCode: String, link: String)
@@ -61,6 +75,8 @@ object CastEngine {
         fun onDanmaku(fromName: String, text: String)
         fun onDanmakuEnabled(enabled: Boolean)
         fun onApprovalRequest(deviceId: String, deviceName: String)
+        /** 观看端请求上传文件（需房主允许） */
+        fun onFileUploadRequest(deviceId: String, deviceName: String) {}
         /** 建房失败（如房间号被占用 6001），用于界面弹窗而不是只写日志 */
         fun onRoomCreateFailed(code: Int, message: String)
         fun onLog(line: String)
@@ -84,6 +100,12 @@ object CastEngine {
     private var lastSignalStatus = "connecting"
     private var lastNetworkReconnectAt = 0L
     private val fileReceivers = mutableMapOf<String, FileReceiver>()
+    private val fileSenders = java.util.concurrent.ConcurrentHashMap<String, FileSender>()
+    private val outgoingFileStatuses = java.util.concurrent.ConcurrentHashMap<String, OutgoingFileStatus>()
+    private val receivedFileInfos = java.util.concurrent.CopyOnWriteArrayList<ReceivedFileInfo>()
+    private val fileUploadPending = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val fileUploadGranted = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+    private val fileSendExecutor = java.util.concurrent.Executors.newCachedThreadPool()
 
     private val tickRunnable = object : Runnable {
         override fun run() {
@@ -394,6 +416,10 @@ object CastEngine {
         roomQrToken = ""
         roomCreatedAt = 0L
         linkUrl = ""
+        fileUploadPending.clear()
+        fileUploadGranted.clear()
+        outgoingFileStatuses.clear()
+        fileSenders.clear()
         if (wantsRejoin) {
             // 先把上次保存的房间码/链接显示出来；信令连上后用 room.join(qrToken) 回到原房间。
             roomCode = desiredRoomCode
@@ -598,6 +624,10 @@ object CastEngine {
         textureHelper = null
         fileReceivers.values.forEach { it.close() }
         fileReceivers.clear()
+        fileSenders.clear()
+        outgoingFileStatuses.clear()
+        fileUploadPending.clear()
+        fileUploadGranted.clear()
         runCatching { signaling?.close() }
         signaling = null
         if (stopProjection) runCatching { projection?.stop() }
@@ -1053,7 +1083,12 @@ object CastEngine {
             "ctrl.request" -> {
                 val from = payload.optString("from")
                 val peerName = viewers[from]?.optString("deviceName") ?: from
-                main.post { listener?.onCtrlRequest(from, peerName) }
+                if (payload.optString("scope", "input") == "file") {
+                    fileUploadPending.add(from)
+                    main.post { listener?.onFileUploadRequest(from, peerName) }
+                } else {
+                    main.post { listener?.onCtrlRequest(from, peerName) }
+                }
             }
 
             "room.approval_request" -> {
@@ -1256,6 +1291,12 @@ object CastEngine {
         senders.remove(peerId)
         channels.remove(peerId)?.values?.forEach { runCatching { it.close() } }
         fileReceivers.remove(peerId)?.close()
+        fileSenders.remove(peerId)
+        fileUploadPending.remove(peerId)
+        fileUploadGranted.remove(peerId)
+        for (key in outgoingFileStatuses.keys.toList()) {
+            if (outgoingFileStatuses[key]?.targetId == peerId) outgoingFileStatuses.remove(key)
+        }
         lastBytes.remove(peerId)
         pendingIce.remove(peerId)
     }
@@ -1458,13 +1499,15 @@ object CastEngine {
 
             override fun onMessage(buffer: DataChannel.Buffer) {
                 if (label == "file") {
-                    val rx = fileReceiver(peerId) ?: return
                     if (buffer.binary) {
-                        rx.onBinary(buffer.data)
+                        fileReceiver(peerId)?.onBinary(buffer.data)
                     } else {
                         val bytes = ByteArray(buffer.data.remaining())
                         buffer.data.get(bytes)
-                        rx.onText(String(bytes))
+                        val text = String(bytes)
+                        // 先交给「本端发出的文件」处理 meta_ack/received/downloaded/abort
+                        if (fileSenders[peerId]?.onText(text) == true) return
+                        fileReceiver(peerId)?.onText(text)
                     }
                     return
                 }
@@ -1485,6 +1528,12 @@ object CastEngine {
             ctx,
             { text -> channels[peerId]?.get("file")?.let { sendOn(it, text) } },
             { line -> log("[$peerId] $line") },
+            allowUpload = { fileUploadGranted.contains(peerId) },
+            onSaved = { name, location ->
+                receivedFileInfos.add(0, ReceivedFileInfo(name, location, System.currentTimeMillis()))
+                if (receivedFileInfos.size > 50) receivedFileInfos.removeAt(receivedFileInfos.lastIndex)
+                log("[$peerId] 已保存 $name：$location")
+            },
         )
         fileReceivers[peerId] = created
         return created
@@ -1572,10 +1621,15 @@ object CastEngine {
         log("网络质量：$info" + if (bad) "（丢包/抖动偏高，建议用 5GHz Wi-Fi 或靠近路由器）" else "")
     }
 
-    private fun sendOn(ch: DataChannel, text: String) {
-        if (ch.state() != DataChannel.State.OPEN) return
+    private fun sendOn(ch: DataChannel, text: String): Boolean {
+        if (ch.state() != DataChannel.State.OPEN) return false
         val buf = ByteBuffer.wrap(text.toByteArray())
-        ch.send(DataChannel.Buffer(buf, false))
+        return ch.send(DataChannel.Buffer(buf, false))
+    }
+
+    private fun sendBinary(ch: DataChannel, buf: ByteBuffer): Boolean {
+        if (ch.state() != DataChannel.State.OPEN) return false
+        return ch.send(DataChannel.Buffer(buf, true))
     }
 
     // ---------- 统计与延迟采样（每 1s） ----------
@@ -1671,6 +1725,92 @@ object CastEngine {
                     .put("e2eLatencyMs", 0),
             )
         }
+    }
+
+    // ---------- 文件传输面板 API ----------
+
+    private fun queryFileMeta(uri: Uri): Triple<String, Long, String>? {
+        val ctx = appCtx ?: return null
+        val resolver = ctx.contentResolver
+        var name = uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() } ?: "文件"
+        var size = -1L
+        runCatching {
+            resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME, OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) {
+                    c.getString(0)?.takeIf { it.isNotBlank() }?.let { name = it }
+                    if (!c.isNull(1)) size = c.getLong(1)
+                }
+            }
+        }
+        if (size < 0) {
+            // 少数文件提供方不返回 SIZE：先复制到缓存确认大小（发送前不会整份读进内存）
+            val probe = File(ctx.cacheDir, "send_probe_${System.currentTimeMillis()}")
+            runCatching {
+                resolver.openInputStream(uri)?.use { input ->
+                    probe.outputStream().use { output -> input.copyTo(output) }
+                }
+                size = probe.length()
+            }
+            probe.delete()
+        }
+        if (size <= 0) return null
+        val mime = resolver.getType(uri) ?: "application/octet-stream"
+        return Triple(name, size, mime)
+    }
+
+    /** 房主把手机上的文件发给选中的观看端；返回 null 表示已开始 */
+    @Synchronized
+    fun sendFileToViewers(uri: Uri, peerIds: List<String>): String? {
+        if (!running) return "请先开始投屏"
+        val ctx = appCtx ?: return "投屏未运行"
+        val meta = queryFileMeta(uri) ?: return "无法读取文件（可能没有访问权限）"
+        val targets = peerIds.distinct().filter { viewers.containsKey(it) }
+        if (targets.isEmpty()) return "请至少选择一个观看端"
+        var started = 0
+        for (peerId in targets) {
+            if (fileSenders[peerId]?.active == true) continue
+            val ch = channels[peerId]?.get("file") ?: continue
+            if (ch.state() != DataChannel.State.OPEN) continue
+            val targetName = viewers[peerId]?.optString("deviceName") ?: peerId
+            val fileId = "and_${System.currentTimeMillis().toString(36)}_${peerId.takeLast(6)}"
+            val key = "$peerId:$fileId"
+            outgoingFileStatuses[key] = OutgoingFileStatus(meta.first, peerId, targetName, "waiting", 0, null)
+            val sender = FileSender(
+                ctx,
+                { line -> log("[$peerId] $line") },
+                { text -> sendOn(ch, text) },
+                { buf -> sendBinary(ch, buf) },
+                { ch.bufferedAmount() },
+                { state, progress, error ->
+                    outgoingFileStatuses[key] = OutgoingFileStatus(meta.first, peerId, targetName, state, progress, error)
+                },
+            )
+            fileSenders[peerId] = sender
+            fileSendExecutor.execute { sender.send(uri, meta.first, meta.second, meta.third, fileId) }
+            started++
+        }
+        return if (started == 0) "观看端文件通道未就绪，或已有文件正在发送" else null
+    }
+
+    fun fileStatusList(): List<OutgoingFileStatus> = outgoingFileStatuses.values.toList()
+
+    fun receivedFileList(): List<ReceivedFileInfo> = receivedFileInfos.toList()
+
+    /** none / pending / granted */
+    fun fileUploadState(deviceId: String): String = when {
+        fileUploadGranted.contains(deviceId) -> "granted"
+        fileUploadPending.contains(deviceId) -> "pending"
+        else -> "none"
+    }
+
+    fun respondFileUpload(deviceId: String, grant: Boolean) {
+        signaling?.send(
+            if (grant) "ctrl.grant" else "ctrl.revoke",
+            JSONObject().put("to", deviceId).put("scope", "file"),
+        )
+        fileUploadPending.remove(deviceId)
+        if (grant) fileUploadGranted.add(deviceId) else fileUploadGranted.remove(deviceId)
+        log(if (grant) "已允许 $deviceId 上传文件" else "已拒绝/收回 $deviceId 的上传权限")
     }
 
     fun bindContext(ctx: Context) {

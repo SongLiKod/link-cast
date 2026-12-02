@@ -71,6 +71,12 @@
             android:label="投屏设置"
             android:parentActivityName=".MainActivity" />
 
+        <activity
+            android:name=".FilePanelActivity"
+            android:exported="false"
+            android:label="文件传输"
+            android:parentActivityName=".MainActivity" />
+
         <service
             android:name=".ScreenShareService"
             android:exported="false"
