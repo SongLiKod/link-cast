@@ -207,21 +207,21 @@
                         android:layout_weight="1"
                         android:text="@string/btn_create"
                         android:textAllCaps="false"
-                        android:textColor="@color/lc_white"
+                        android:textColor="@color/btn_on_color"
                         android:textSize="14sp"
-                        android:backgroundTint="@color/lc_primary" />
+                        android:backgroundTint="@color/btn_primary_bg" />
 
                     <Button
                         android:id="@+id/btnStop"
                         android:layout_width="0dp"
-                        android:layout_height="wrap_content"
+                        android:layout_height="48dp"
                         android:layout_weight="1"
                         android:layout_marginStart="8dp"
                         android:text="@string/btn_stop"
                         android:textAllCaps="false"
-                        android:textColor="@color/lc_white"
+                        android:textColor="@color/btn_on_color"
                         android:enabled="false"
-                        android:backgroundTint="@color/lc_danger" />
+                        android:backgroundTint="@color/btn_danger_bg" />
                 </LinearLayout>
 
                 <LinearLayout
