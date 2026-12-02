@@ -361,11 +361,25 @@ export function createAppServer(config: ServerConfig): AppServer {
       if (/^\d{6}$/.test(desiredCode)) {
         const existing = rooms.byCode(desiredCode);
         if (existing) {
+          const sameOwner = existing.ownerDeviceId === conn.deviceId;
           const hasOtherLivePeer = existing.peersList.some((p) => {
             if (p.deviceId === conn.deviceId) return false;
             const live = connByDevice.get(p.deviceId);
             return live === p && live.ws.readyState === 1; // 1 = WebSocket.OPEN
           });
+          // 房主本人带着同一个房间号回来（手机断网/进程被系统回收，观看端还在房间里）：
+          // 直接把新连接接进原房间，而不是报 6001「房间号已被占用」。
+          if (sameOwner && existing.state !== "closed") {
+            room = existing;
+            room.join(conn);
+            room.touch();
+            conn.isOwner = true;
+            send(conn, "room.state", { room: room.summary() });
+            send(conn, "entitlement.update", { entitlement: entitlementOf(conn.deviceId) });
+            broadcastRoom(room, "peer.joined", { peer: conn.peer }, conn.deviceId);
+            log.info(`room ${room.roomCode} reclaimed by owner ${conn.deviceId}`);
+            return;
+          }
           if (!hasOtherLivePeer) {
             rooms.delete(existing.roomId);
             log.info(`room ${existing.roomCode} reclaimed by ${conn.deviceId} (no other live peers)`);

@@ -69,9 +69,9 @@ class ScreenShareService : Service() {
         unregisterNetworkCallback()
         releaseWifiLock()
         releaseWakeLock()
-        if (CastEngine.isRunning()) {
-            CastEngine.stopByUser()
-        }
+        // 系统回收服务/采集被停：保留房间身份，用户回来后可以重新加入原房间。
+        // 用户主动「停止投屏」时 CastEngine 已经不在 running，这里不会覆盖已清除的身份。
+        CastEngine.onServiceDestroyed()
         super.onDestroy()
     }
 
@@ -200,6 +200,8 @@ class ScreenShareService : Service() {
         val receiverUrl = intent.getStringExtra("receiverUrl") ?: ""
         val systemAudio = intent.getBooleanExtra("systemAudio", false)
         val roomCodeInput = intent.getStringExtra("roomCode") ?: ""
+        // 「重新加入房间」：带上上次保存的 qrToken，信令连上后直接 room.join 回原房间
+        val rejoinToken = intent.getStringExtra("rejoinToken") ?: ""
 
         if (resultCode != Activity.RESULT_OK || data == null || host.isEmpty()) {
             CastEngine.listener?.onLog("服务参数缺失，停止")
@@ -227,6 +229,7 @@ class ScreenShareService : Service() {
             roomCodeInput,
             mode,
             password,
+            rejoinToken,
         )
         return START_STICKY
     }

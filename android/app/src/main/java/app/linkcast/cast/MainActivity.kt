@@ -66,6 +66,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var tvLog: TextView
     private lateinit var logScroll: ScrollView
     private var logAutoScroll = true
+    /** 本次屏幕采集授权是否用于「重新加入原房间」 */
+    private var rejoinRequested = false
     private lateinit var danmakuCard: android.view.View
     private lateinit var btnDanmakuToggle: Button
     private lateinit var etDanmaku: EditText
@@ -85,10 +87,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private val projectionLauncher =
         registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
             val data = result.data
+            val rejoin = rejoinRequested
+            rejoinRequested = false
             if (result.resultCode == RESULT_OK && data != null) {
-                startShareService(result.resultCode, data)
+                startShareService(result.resultCode, data, rejoin)
             } else {
-                appendLog("已取消屏幕采集授权")
+                appendLog(if (rejoin) "已取消重新加入房间" else "已取消屏幕采集授权")
+                if (rejoin) updateRoomActionUi()
             }
         }
 
@@ -157,8 +162,14 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             }
         }
         btnRefreshLink.setOnClickListener {
-            CastEngine.refreshConnection()
-            Toast.makeText(this, "正在刷新连接（采集不中断）…", Toast.LENGTH_SHORT).show()
+            if (CastEngine.isRunning()) {
+                CastEngine.refreshConnection()
+                Toast.makeText(this, "正在重建连接并重新加入房间…", Toast.LENGTH_SHORT).show()
+            } else if (CastEngine.hasSavedRoom()) {
+                startRejoinFlow()
+            } else {
+                Toast.makeText(this, "当前没有可重新加入的房间", Toast.LENGTH_SHORT).show()
+            }
         }
         tvSignal = findViewById(R.id.tvSignalStatus)
         tvViewers = findViewById(R.id.tvViewers)
@@ -256,7 +267,12 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                 renderQr(link)
                 startRoomAgeTicker()
             }
+        } else if (CastEngine.hasSavedRoom()) {
+            // 进程存活但投屏已断开（Wi-Fi 切换/系统停止采集）：保留房间卡片，
+            // 让用户点「重新加入房间」回到观看端仍在的那个房间。
+            renderSavedRoomUi()
         }
+        updateRoomActionUi()
     }
 
     override fun onStart() {
@@ -371,7 +387,11 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         if (CastEngine.isRunning()) {
             renderSignalStatus(CastEngine.signalStatus())
             CastOverlay.show(this)
+        } else if (CastEngine.hasSavedRoom()) {
+            // 从后台回来时，如果投屏已被系统断开，恢复「重新加入房间」入口
+            renderSavedRoomUi()
         }
+        updateRoomActionUi()
     }
 
     /** 首页显示当前投屏参数（在「投屏设置」里改完返回后自动刷新） */
@@ -708,22 +728,64 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         projectionLauncher.launch(pm.createScreenCaptureIntent())
     }
 
-    private fun startShareService(code: Int, data: Intent) {
-        val mode = when (spRoomMode.selectedItemPosition) {
-            1 -> "password"
-            2 -> "approval"
-            else -> "open"
+    /** 重新加入断开前仍在房间里的投屏（需要重新授权屏幕采集） */
+    private fun startRejoinFlow() {
+        val code = CastEngine.savedRoomCode()
+        val token = CastEngine.savedQrToken()
+        if (code.isEmpty() || token.isEmpty()) {
+            Toast.makeText(this, "没有可重新加入的房间", Toast.LENGTH_SHORT).show()
+            updateRoomActionUi()
+            return
         }
+        // 恢复上次连接到的服务器/接收页/房间参数，避免用户改过输入框后连错地址
+        CastEngine.savedHost().takeIf { it.isNotBlank() }?.let { etHost.setText(it) }
+        CastEngine.savedReceiverUrl().takeIf { it.isNotBlank() }?.let { etReceiver.setText(it) }
+        etRoomCode.setText(code)
+        etRoomPassword.setText(CastEngine.savedRoomPassword())
+        cbSystemAudio.isChecked = CastEngine.savedSystemAudio() && SystemAudioCapture.supported
+        when (CastEngine.savedRoomMode()) {
+            "password" -> spRoomMode.setSelection(1)
+            "approval" -> spRoomMode.setSelection(2)
+            else -> spRoomMode.setSelection(0)
+        }
+        rejoinRequested = true
+        appendLog("准备重新加入房间 $code…")
+        val needed = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= 33 && !granted(Manifest.permission.POST_NOTIFICATIONS)) {
+            needed += Manifest.permission.POST_NOTIFICATIONS
+        }
+        if (cbSystemAudio.isChecked && !granted(Manifest.permission.RECORD_AUDIO)) {
+            needed += Manifest.permission.RECORD_AUDIO
+        }
+        if (needed.isNotEmpty()) permLauncher.launch(needed.toTypedArray()) else launchProjection()
+    }
+
+    private fun startShareService(code: Int, data: Intent, rejoin: Boolean = false) {
+        val mode = if (rejoin) {
+            CastEngine.savedRoomMode()
+        } else {
+            when (spRoomMode.selectedItemPosition) {
+                1 -> "password"
+                2 -> "approval"
+                else -> "open"
+            }
+        }
+        val host = if (rejoin) CastEngine.savedHost().ifBlank { hostInput() } else hostInput()
+        val receiver = if (rejoin) CastEngine.savedReceiverUrl().ifBlank { receiverInput() } else receiverInput()
+        val roomCode = if (rejoin) CastEngine.savedRoomCode() else etRoomCode.text.toString().trim()
+        val systemAudio = if (rejoin) CastEngine.savedSystemAudio() else cbSystemAudio.isChecked
+        val password = if (rejoin) CastEngine.savedRoomPassword() else etRoomPassword.text.toString()
         val intent = Intent(this, ScreenShareService::class.java)
             .putExtra("resultCode", code)
             .putExtra("data", data)
-            .putExtra("host", hostInput())
+            .putExtra("host", host)
             .putExtra("deviceName", deviceName())
-            .putExtra("receiverUrl", receiverInput())
-            .putExtra("roomCode", etRoomCode.text.toString().trim())
-            .putExtra("systemAudio", cbSystemAudio.isChecked)
+            .putExtra("receiverUrl", receiver)
+            .putExtra("roomCode", roomCode)
+            .putExtra("systemAudio", systemAudio)
             .putExtra("roomMode", mode)
-            .putExtra("roomPassword", etRoomPassword.text.toString())
+            .putExtra("roomPassword", password)
+            .putExtra("rejoinToken", if (rejoin) CastEngine.savedQrToken() else "")
         prefs.edit()
             .putInt("roomModeIndex", spRoomMode.selectedItemPosition)
             .apply()
@@ -731,18 +793,35 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         btnCreate.isEnabled = false
         btnStop.isEnabled = true
         btnRefreshLink.isEnabled = true
+        btnRefreshLink.text = "刷新连接"
         btnScreenshot.isEnabled = true
         btnRecord.isEnabled = true
-        appendLog("投屏服务已启动")
+        if (rejoin) {
+            // 立即把房间卡片显示出来，等信令重新 join 成功后同步观看端
+            roomCard.visibility = android.view.View.VISIBLE
+            danmakuCard.visibility = android.view.View.VISIBLE
+            tvRoomCode.text = roomCode
+            tvLink.text = CastEngine.savedLink()
+            renderQr(tvLink.text.toString())
+            tvSharingBanner.text = "● 正在重新加入房间 $roomCode…"
+            tvSharingBanner.setTextColor(ContextCompat.getColor(this, R.color.lc_success))
+            startRoomAgeTicker()
+            appendLog("正在重新加入房间 $roomCode（观看端无需退出）")
+        } else {
+            appendLog("投屏服务已启动")
+        }
     }
 
     private fun onStopClicked() {
         CastEngine.stopByUser()
+        // 用户主动停止：明确忘记房间，之后不再显示「重新加入」
+        CastEngine.forgetRoom()
         stopService(Intent(this, ScreenShareService::class.java))
         resetRoomUi()
         btnCreate.isEnabled = true
         btnStop.isEnabled = false
         btnRefreshLink.isEnabled = false
+        btnRefreshLink.text = "刷新连接"
         btnScreenshot.isEnabled = false
         btnRecord.isEnabled = false
         appendLog("已停止投屏")
@@ -807,6 +886,59 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         if (::tvRoomAge.isInitialized) tvRoomAge.text = ""
     }
 
+    /**
+     * 投屏已断开但房间还保留：显示房间卡片和「重新加入房间」按钮。
+     * 观看端没有退出时，重新加入会回到同一个房间码，不需要观看端重新扫码。
+     */
+    private fun renderSavedRoomUi(reason: String? = null) {
+        val code = CastEngine.savedRoomCode()
+        if (code.isEmpty() || !CastEngine.hasSavedRoom()) {
+            resetRoomUi()
+            return
+        }
+        stopRoomAgeTicker()
+        roomCard.visibility = android.view.View.VISIBLE
+        danmakuCard.visibility = android.view.View.GONE
+        tvRoomCode.text = code
+        val link = CastEngine.savedLink()
+        tvLink.text = link
+        if (link.isNotBlank()) renderQr(link)
+        tvSignal.text = "信令：已断开（房间可重新加入）"
+        tvViewers.text = "观看端 --"
+        tvBitrate.text = "码率 -- kbps"
+        tvFps.text = "帧率 -- fps"
+        tvRtt.text = "RTT -- ms"
+        tvCodec.text = ""
+        tvRoomAge.text = "房间 $code 仍保留"
+        tvSharingBanner.text = "● 投屏已断开 · 房间 $code 仍可重新加入"
+        tvSharingBanner.setTextColor(ContextCompat.getColor(this, R.color.lc_success))
+        btnCreate.isEnabled = true
+        btnStop.isEnabled = true
+        btnRefreshLink.isEnabled = true
+        btnRefreshLink.text = "重新加入房间"
+        btnScreenshot.isEnabled = false
+        btnRecord.isEnabled = false
+        if (reason != null) {
+            appendLog("投屏已断开：$reason（房间 $code 仍保留，可点「重新加入房间」）")
+        }
+    }
+
+    /** 「刷新连接」在运行中=重连；已断开但有房间=重新加入 */
+    private fun updateRoomActionUi() {
+        if (CastEngine.isRunning()) {
+            btnRefreshLink.text = "刷新连接"
+            btnRefreshLink.isEnabled = true
+        } else if (CastEngine.hasSavedRoom()) {
+            btnRefreshLink.text = "重新加入房间"
+            btnRefreshLink.isEnabled = true
+            btnStop.isEnabled = true
+            btnCreate.isEnabled = true
+        } else {
+            btnRefreshLink.text = "刷新连接"
+            btnRefreshLink.isEnabled = false
+        }
+    }
+
     private fun resetRoomUi() {
         stopRoomAgeTicker()
         roomCard.visibility = android.view.View.GONE
@@ -869,6 +1001,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         roomCard.visibility = android.view.View.VISIBLE
         danmakuCard.visibility = android.view.View.VISIBLE
         tvSharingBanner.text = "● 正在共享屏幕 · 观看端 0"
+        btnRefreshLink.text = "刷新连接"
+        btnRefreshLink.isEnabled = true
         renderDanmakuState()
         renderQr(link)
         startRoomAgeTicker()
@@ -894,14 +1028,20 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     }
 
     override fun onRoomClosed(reason: String) {
-        resetRoomUi()
-        btnCreate.isEnabled = true
-        btnStop.isEnabled = false
-        btnRefreshLink.isEnabled = false
-        btnScreenshot.isEnabled = false
-        btnRecord.isEnabled = false
         stopService(Intent(this, ScreenShareService::class.java))
-        appendLog("房间已结束：$reason")
+        if (CastEngine.hasSavedRoom()) {
+            // 采集被系统停止/网络断开：房间身份仍在，观看端可能还在房间里
+            renderSavedRoomUi(reason)
+        } else {
+            resetRoomUi()
+            btnCreate.isEnabled = true
+            btnStop.isEnabled = false
+            btnRefreshLink.isEnabled = false
+            btnRefreshLink.text = "刷新连接"
+            btnScreenshot.isEnabled = false
+            btnRecord.isEnabled = false
+            appendLog("房间已结束：$reason")
+        }
     }
 
     override fun onViewersChanged(count: Int) {

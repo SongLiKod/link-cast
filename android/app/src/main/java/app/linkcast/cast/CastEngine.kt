@@ -113,6 +113,11 @@ object CastEngine {
     private var roomCreatedAt = 0L
     private var joinedOnce = false
     private var rejoinPending = false
+    /**
+     * 本次启动要「重新加入」的房间二维码 token（进程被系统回收后从 SharedPreferences 恢复）。
+     * 与 roomQrToken 不同：它在房间尚未恢复前就有值，用于信令连上后直接 room.join。
+     */
+    private var rejoinQrToken = ""
     private var running = false
 
     private val pcs = mutableMapOf<String, PeerConnection>()
@@ -345,6 +350,7 @@ object CastEngine {
         roomCodeInput: String = "",
         mode: String = "open",
         password: String = "",
+        rejoinToken: String = "",
     ) {
         if (running) return
         running = true
@@ -353,6 +359,20 @@ object CastEngine {
         deviceName = name
         receiverBase = receiverUrl.trim()
         desiredRoomCode = roomCodeInput.trim()
+        val wantsRejoin = rejoinToken.trim().isNotEmpty()
+        // 记住这次使用的服务器/接收页参数：即使进程被系统杀掉，回来点「重新加入房间」
+        // 仍能连到原来那台电脑，而不是当前输入框里可能已经改过的地址。
+        prefs(ctx).edit()
+            .putString("activeHost", host)
+            .putString("activeReceiver", receiverBase)
+            .putBoolean("activeSystemAudio", systemAudio)
+            .putString("activeRoomMode", mode)
+            .putString("activeRoomPassword", password)
+            .apply()
+        if (!wantsRejoin) {
+            // 全新的投屏会话：清掉上一次断线留下的房间身份，等 room.state 写入新的
+            clearSavedRoom(ctx)
+        }
         autoScale = 1f
         runtimeFpsCap = 0
         limitStreak = 0
@@ -369,10 +389,18 @@ object CastEngine {
         danmakuOverlayWarned = false
         joinedOnce = false
         rejoinPending = false
+        rejoinQrToken = if (wantsRejoin) rejoinToken.trim() else ""
         roomCode = ""
         roomQrToken = ""
         roomCreatedAt = 0L
         linkUrl = ""
+        if (wantsRejoin) {
+            // 先把上次保存的房间码/链接显示出来；信令连上后用 room.join(qrToken) 回到原房间。
+            roomCode = desiredRoomCode
+            roomQrToken = rejoinQrToken
+            roomCreatedAt = prefs(ctx).getLong("activeRoomCreatedAt", 0L)
+            linkUrl = prefs(ctx).getString("activeLink", "").orEmpty()
+        }
 
         val micGranted = ctx.checkSelfPermission(android.Manifest.permission.RECORD_AUDIO) ==
             android.content.pm.PackageManager.PERMISSION_GRANTED
@@ -429,7 +457,7 @@ object CastEngine {
             log("采集已启动 ${w}x${h}@${q0.fps}fps · 码率上限 ${q0.maxKbps / 1000}Mbps")
         } catch (e: Exception) {
             log("屏幕采集失败: ${e.message}")
-            stopInternal(leaveRoom = false, stopProjection = true)
+            stopInternal(leaveRoom = false, stopProjection = true, keepIdentity = rejoinQrToken.isNotEmpty())
             stopShareService()
             main.post { listener?.onRoomClosed("屏幕采集失败") }
             return
@@ -445,8 +473,10 @@ object CastEngine {
             // ScreenCapturerAndroid 在采集线程回调；统一切回主线程清理
             main.post {
                 if (!running) return@post // 主动停止流程已自行清理，避免重复 teardown
-                log("系统停止了屏幕采集")
-                stopInternal(leaveRoom = true, stopProjection = false)
+                log("系统停止了屏幕采集（房间身份已保留，可重新加入）")
+                // 关键：不发送 room.leave、不删除房间身份。观看端可能还在房间里，
+                // 保留 qrToken 后用户点「重新加入房间」就能回到同一个房间。
+                stopInternal(leaveRoom = false, stopProjection = false, keepIdentity = true)
                 stopShareService()
                 listener?.onRoomClosed("采集已停止")
             }
@@ -480,31 +510,28 @@ object CastEngine {
         reconnectSignaling("网络变化")
     }
 
-    /** 手动刷新连接（发送端界面按钮）：重建全部 PeerConnection；信令正常时保持连接 */
+    /** 手动刷新连接（发送端界面按钮）：重建信令 + PeerConnection，并按 qrToken 回到原房间 */
     @Synchronized
     fun refreshConnection() {
-        if (!running) return
+        if (!running) {
+            log("投屏已停止，请点「重新加入房间」重新授权屏幕采集")
+            return
+        }
+        // Wi-Fi 断开再恢复时，旧 WebSocket 常常是「半开」状态：isConnected 仍为 true，
+        // 但 offer/answer 发不出去。所以手动刷新不尝试复用旧连接，直接重建信令，
+        // 由服务端保留的房间 + qrToken 重新加入（观看端不需要退出）。
         main.post {
             if (!running) return@post
-            val sig = signaling
-            if (sig != null && sig.isConnected) {
-                // 保持信令：只重建 PeerConnection。断开信令会让服务端把空房间回收，
-                // 重连时就会报「二维码已失效」。
-                val ids = viewers.keys.toList()
-                for ((_, pc) in pcs) runCatching { pc.close() }
-                pcs.clear()
-                senders.clear()
-                channels.clear()
-                lastBytes.clear()
-                pendingIce.clear()
-                joinedOnce = true
-                log("手动刷新：已重建 ${ids.size} 路观看会话（信令保持连接）")
-                for (id in ids) createPcAndOffer(id)
-            } else {
-                log("手动刷新：信令未连接，正在重连…")
-                reconnectSignaling("手动刷新")
-            }
+            log("手动刷新：正在重建信令并重新加入房间…")
+            reconnectSignaling("手动刷新")
         }
+    }
+
+    /** 后台服务被系统回收：保留房间身份，用户回来后可以重新加入 */
+    fun onServiceDestroyed() {
+        if (!running) return
+        log("投屏服务被系统回收（房间身份已保留，可重新加入）")
+        stopInternal(leaveRoom = false, stopProjection = true, keepIdentity = true)
     }
 
     private fun reconnectSignaling(reason: String) {
@@ -531,7 +558,7 @@ object CastEngine {
         runCatching { ctx.stopService(Intent(ctx, ScreenShareService::class.java)) }
     }
 
-    private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean) {
+    private fun stopInternal(leaveRoom: Boolean, stopProjection: Boolean, keepIdentity: Boolean = false) {
         running = false
         autoScale = 1f
         runtimeFpsCap = 0
@@ -580,10 +607,20 @@ object CastEngine {
         SystemAudioCapture.shutdown()
         runCatching { eglBase?.release() }
         eglBase = null
-        roomCode = ""
-        roomQrToken = ""
-        roomCreatedAt = 0L
-        desiredRoomCode = ""
+        if (keepIdentity) {
+            // 断线/系统回收采集：保留房间码与二维码 token，观看端可以继续留在房间，
+            // 发送端回来后用「重新加入房间」回到同一房间。
+            appCtx?.let { persistSavedRoom(it) }
+            log("房间身份已保留：$roomCode（可重新加入）")
+        } else {
+            appCtx?.let { clearSavedRoom(it) }
+            roomCode = ""
+            roomQrToken = ""
+            roomCreatedAt = 0L
+            desiredRoomCode = ""
+            linkUrl = ""
+        }
+        rejoinQrToken = ""
         danmakuEnabled = true
         danmakuOverlayWarned = false
         joinedOnce = false
@@ -614,6 +651,27 @@ object CastEngine {
     private data class Quality(val maxLongSide: Int, val fps: Int, val maxKbps: Int)
 
     private fun prefs(ctx: Context) = ctx.getSharedPreferences("linkcast", Context.MODE_PRIVATE)
+
+    /** 把当前房间身份写入本地：进程被系统回收后仍能重新加入同一个房间 */
+    private fun persistSavedRoom(ctx: Context) {
+        if (roomCode.isEmpty() || roomQrToken.isEmpty()) return
+        prefs(ctx).edit()
+            .putString("activeRoomCode", roomCode)
+            .putString("activeQrToken", roomQrToken)
+            .putString("activeLink", linkUrl)
+            .putLong("activeRoomCreatedAt", roomCreatedAt)
+            .apply()
+    }
+
+    /** 只清除房间身份，保留用户填写的服务器/接收页地址 */
+    private fun clearSavedRoom(ctx: Context) {
+        prefs(ctx).edit()
+            .remove("activeRoomCode")
+            .remove("activeQrToken")
+            .remove("activeLink")
+            .remove("activeRoomCreatedAt")
+            .apply()
+    }
 
     /**
      * 运行时帧率上限：默认跟随设置；连续 CPU 受限时自动降到 30（只降不升，避免来回抖动）。
@@ -806,17 +864,18 @@ object CastEngine {
                     lastSignalStatus = status
                     listener?.onSignalStatus(status)
                     if (status != "open" || !running) return@post
-                    if (roomCode.isNotEmpty() && roomQrToken.isNotEmpty()) {
+                    val tokenForRejoin = roomQrToken.ifEmpty { rejoinQrToken }
+                    if (tokenForRejoin.isNotEmpty()) {
                         // 断线后重入同一房间（qrToken 定位，§6.5）
                         rejoinPending = true
                         signaling?.send(
                             "room.join",
                             JSONObject()
                                 .put("kind", "qr")
-                                .put("qrToken", roomQrToken)
+                                .put("qrToken", tokenForRejoin)
                                 .put("device", deviceMsg(appCtx ?: return@post)),
                         )
-                        log("信令重连成功，正在重新加入房间…")
+                        log("信令已连接，正在重新加入房间${if (roomCode.isNotEmpty()) " $roomCode" else ""}…")
                     } else {
                         // 首次连接：创建房间（§6.3），房间码与二维码由 room.state 下发
                         createRoom()
@@ -874,13 +933,19 @@ object CastEngine {
                         main.post { listener?.onDanmakuEnabled(dm) }
                     }
                     if (token.isNotEmpty()) roomQrToken = token
-                    if (code.isNotEmpty() && code != roomCode) {
-                        // 首次创建或断线后重建房间：刷新房间码/二维码
+                    if (code.isNotEmpty()) {
+                        val changed = code != roomCode || linkUrl.isEmpty()
                         roomCode = code
-                        roomCreatedAt = room.optLong("createdAt", System.currentTimeMillis())
+                        if (roomCreatedAt <= 0L) {
+                            roomCreatedAt = room.optLong("createdAt", System.currentTimeMillis())
+                        }
+                        // 每次收到 room.state 都刷新接收链接（用户可能改了接收页地址）
                         linkUrl = receiverLink(roomCode)
-                        main.post { listener?.onRoomReady(roomCode, linkUrl) }
-                        log("房间已创建：$roomCode")
+                        persistSavedRoom(ctx)
+                        if (changed) {
+                            main.post { listener?.onRoomReady(roomCode, linkUrl) }
+                            log("房间已就绪：$roomCode")
+                        }
                     }
                     // 同步观看端集合
                     val peers = room.optJSONArray("peers") ?: JSONArray_NULL
@@ -1053,8 +1118,12 @@ object CastEngine {
                 // 断线重入失败（房间已被回收）→ 重建房间，避免界面停留在失效房间码
                 if (rejoinPending && (code == 4001 || code == 4002 || code == 4006)) {
                     rejoinPending = false
+                    // 尽量沿用原来的房间号：房间过期/被回收后，若该号仍空闲就重新创建同一个号
+                    if (roomCode.isNotEmpty() && desiredRoomCode.isEmpty()) desiredRoomCode = roomCode
                     roomCode = ""
                     roomQrToken = ""
+                    rejoinQrToken = ""
+                    linkUrl = ""
                     createRoom()
                     log("原房间已失效，正在重新创建…")
                 } else if (roomCode.isEmpty() && code in 6000..6999) {
@@ -1606,6 +1675,46 @@ object CastEngine {
 
     fun bindContext(ctx: Context) {
         appCtx = ctx.applicationContext
+    }
+
+    /** 是否存在可重新加入的房间（断线/服务被系统回收后保留） */
+    fun hasSavedRoom(): Boolean {
+        val ctx = appCtx ?: return false
+        val p = prefs(ctx)
+        return p.getString("activeRoomCode", "").orEmpty().isNotEmpty() &&
+            p.getString("activeQrToken", "").orEmpty().isNotEmpty()
+    }
+
+    fun savedRoomCode(): String = appCtx?.let { prefs(it).getString("activeRoomCode", "").orEmpty() }.orEmpty()
+
+    fun savedQrToken(): String = appCtx?.let { prefs(it).getString("activeQrToken", "").orEmpty() }.orEmpty()
+
+    fun savedHost(): String = appCtx?.let { prefs(it).getString("activeHost", "").orEmpty() }.orEmpty()
+
+    fun savedReceiverUrl(): String =
+        appCtx?.let { prefs(it).getString("activeReceiver", "").orEmpty() }.orEmpty()
+
+    fun savedSystemAudio(): Boolean =
+        appCtx?.let { prefs(it).getBoolean("activeSystemAudio", false) } ?: false
+
+    fun savedRoomMode(): String =
+        appCtx?.let { prefs(it).getString("activeRoomMode", "open").orEmpty() }.orEmpty().ifEmpty { "open" }
+
+    fun savedRoomPassword(): String =
+        appCtx?.let { prefs(it).getString("activeRoomPassword", "").orEmpty() }.orEmpty()
+
+    fun savedLink(): String = appCtx?.let { prefs(it).getString("activeLink", "").orEmpty() }.orEmpty()
+
+    fun savedRoomCreatedAt(): Long = appCtx?.let { prefs(it).getLong("activeRoomCreatedAt", 0L) } ?: 0L
+
+    /** 用户明确「停止投屏」：彻底忘记房间，不再提供重新加入 */
+    fun forgetRoom() {
+        appCtx?.let { clearSavedRoom(it) }
+        roomCode = ""
+        roomQrToken = ""
+        roomCreatedAt = 0L
+        rejoinQrToken = ""
+        linkUrl = ""
     }
 
     fun isRunning(): Boolean = running
