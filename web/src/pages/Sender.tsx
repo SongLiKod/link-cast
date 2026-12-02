@@ -86,6 +86,47 @@ function captureBlockedReason(): string {
   return "当前浏览器不支持屏幕共享 getDisplayMedia，请升级 Chrome / Edge 或改用桌面客户端。";
 }
 
+type FileTargetState =
+  | "queued"
+  | "waiting"
+  | "sending"
+  | "sent"
+  | "received"
+  | "downloaded"
+  | "rejected"
+  | "timeout"
+  | "failed";
+
+interface FileTarget {
+  deviceId: string;
+  name: string;
+  state: FileTargetState;
+  progress: number;
+  fileId?: string;
+  error?: string;
+  remindedAt?: number;
+}
+
+interface FileJob {
+  id: string;
+  name: string;
+  size: number;
+  createdAt: number;
+  targets: FileTarget[];
+}
+
+const FILE_STATE_LABEL: Record<FileTargetState, string> = {
+  queued: "排队中",
+  waiting: "等待对方接受",
+  sending: "发送中",
+  sent: "已发送 · 待下载",
+  received: "已接收 · 待下载",
+  downloaded: "已下载",
+  rejected: "已拒绝",
+  timeout: "未接受",
+  failed: "失败",
+};
+
 export function SenderPage() {
   // ---- UI 状态 ----
   const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
@@ -121,7 +162,15 @@ export function SenderPage() {
   const [ctrlGranted, setCtrlGranted] = useState<string[]>([]);
   const [allowPageCtrl, setAllowPageCtrl] = useState(false);
   const [ctrlLog, setCtrlLog] = useState<string[]>([]);
-  const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [fileJobs, setFileJobs] = useState<FileJob[]>([]);
+  const [pendingFile, setPendingFile] = useState<File | null>(null);
+  const [selectedTargets, setSelectedTargets] = useState<string[]>([]);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const fileInputRef = useRef<HTMLInputElement | null>(null);
+  /** fileId → 该次发送对应的文件任务/接收人（用于关联进度与回执） */
+  const fileIndexRef = useRef<Map<string, { jobId: string; deviceId: string }>>(new Map());
+  const fileProgressRef = useRef<Map<string, number>>(new Map());
+  const fileSendQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [creating, setCreating] = useState(false);
   const [customCode, setCustomCode] = useState("");
   /** 高级：自定义信令服务器 / 接收页地址（留空 = 自动） */
@@ -340,14 +389,42 @@ export function SenderPage() {
     const transfer = new FileTransfer({
       send: (label, data) => session.sendOn(label, data),
       bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
-      onSendProgress: (p) => setFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
+      onSendProgress: (p) => {
+        const ctx = fileIndexRef.current.get(p.fileId);
+        if (!ctx) return;
+        const pct = p.totalBytes > 0 ? p.bytesSent / p.totalBytes : 0;
+        const last = fileProgressRef.current.get(p.fileId) ?? 0;
+        if (pct < 1 && pct - last < 0.01) return;
+        fileProgressRef.current.set(p.fileId, pct);
+        updateFileTarget(ctx.jobId, ctx.deviceId, { state: "sending", progress: pct });
+      },
+      onAccepted: (fileId) => {
+        const ctx = fileIndexRef.current.get(fileId);
+        if (ctx) updateFileTarget(ctx.jobId, ctx.deviceId, { state: "sending", progress: 0 });
+      },
+      onPeerReceived: (fileId) => {
+        const ctx = fileIndexRef.current.get(fileId);
+        if (ctx) updateFileTarget(ctx.jobId, ctx.deviceId, { state: "received", progress: 1 });
+      },
+      onPeerDownloaded: (fileId) => {
+        const ctx = fileIndexRef.current.get(fileId);
+        if (ctx) updateFileTarget(ctx.jobId, ctx.deviceId, { state: "downloaded", progress: 1 });
+      },
       onFile: (blob, info) => {
-        setFileProg(null);
         toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），已保存到本地`, "success");
         downloadBlob(blob, info.name);
       },
-      onAbort: (_id, reason) => {
-        setFileProg(null);
+      onAbort: (id, reason) => {
+        // 自己发出的文件：更新任务状态；观看端发来的文件：只提示
+        const ctx = fileIndexRef.current.get(id);
+        if (ctx) {
+          updateFileTarget(ctx.jobId, ctx.deviceId, (current) =>
+            current.state === "sent" || current.state === "sending" || current.state === "waiting"
+              ? { ...current, state: "failed", error: reason }
+              : current,
+          );
+          return;
+        }
         toast(`文件传输中断：${reason}`, "danger");
       },
     });
@@ -750,21 +827,123 @@ export function SenderPage() {
     }, 1000);
   }
 
-  async function sendFileToViewers(file: File): Promise<void> {
-    const links = [...linksRef.current.values()].filter((l) => l.session.channelReady);
-    if (links.length === 0) {
-      toast("暂无已连接的观看端", "warning");
+  function updateFileTarget(
+    jobId: string,
+    deviceId: string,
+    patch: Partial<FileTarget> | ((target: FileTarget) => FileTarget),
+  ): void {
+    setFileJobs((prev) =>
+      prev.map((job) =>
+        job.id !== jobId
+          ? job
+          : {
+              ...job,
+              targets: job.targets.map((target) => {
+                if (target.deviceId !== deviceId) return target;
+                return typeof patch === "function" ? patch(target) : { ...target, ...patch };
+              }),
+            },
+      ),
+    );
+  }
+
+  /** 选中文件后先进入「选择接收人」步骤，不立即发送 */
+  function chooseFile(file: File | null | undefined): void {
+    if (!file) return;
+    setPendingFile(file);
+    setSelectedTargets(viewers.map((v) => v.deviceId));
+  }
+
+  function toggleFileTarget(deviceId: string): void {
+    setSelectedTargets((prev) =>
+      prev.includes(deviceId) ? prev.filter((id) => id !== deviceId) : [...prev, deviceId],
+    );
+  }
+
+  function toggleAllFileTargets(): void {
+    setSelectedTargets((prev) => (prev.length === viewers.length ? [] : viewers.map((v) => v.deviceId)));
+  }
+
+  function cancelPendingFile(): void {
+    setPendingFile(null);
+    setSelectedTargets([]);
+    if (fileInputRef.current) fileInputRef.current.value = "";
+  }
+
+  /** 每个接收人串行发送（同一 PeerConnection 同时只能传一个文件） */
+  function enqueueFileJob(job: FileJob, file: File): void {
+    fileSendQueueRef.current = fileSendQueueRef.current
+      .then(async () => {
+        for (const target of job.targets) {
+          const link = linksRef.current.get(target.deviceId);
+          if (!link || !link.session.channelReady) {
+            updateFileTarget(job.id, target.deviceId, { state: "failed", error: "观看端已断开或数据通道未就绪" });
+            continue;
+          }
+          const fileId = `${job.id}_${target.deviceId}`.slice(0, 120);
+          fileIndexRef.current.set(fileId, { jobId: job.id, deviceId: target.deviceId });
+          fileProgressRef.current.set(fileId, 0);
+          updateFileTarget(job.id, target.deviceId, { state: "waiting", progress: 0, fileId, error: undefined });
+          try {
+            await link.transfer.send(file, fileId);
+            // 回执可能比 send() 先到：不要用「已发送」覆盖「已接收/已下载」
+            updateFileTarget(job.id, target.deviceId, (current) =>
+              current.state === "received" || current.state === "downloaded"
+                ? current
+                : { ...current, state: "sent", progress: 1 },
+            );
+          } catch (err) {
+            const message = (err as Error).message;
+            const state: FileTargetState = /拒绝/.test(message)
+              ? "rejected"
+              : /未确认/.test(message)
+                ? "timeout"
+                : "failed";
+            updateFileTarget(job.id, target.deviceId, { state, error: message });
+          }
+        }
+      })
+      .catch(() => undefined);
+    toast(`已加入发送队列：${job.name}（${job.targets.length} 人）`, "info");
+  }
+
+  function confirmSendFile(): void {
+    const file = pendingFile;
+    if (!file) return;
+    const chosen = viewers.filter((v) => selectedTargets.includes(v.deviceId));
+    if (chosen.length === 0) {
+      toast("请至少选择一个接收人", "warning");
       return;
     }
-    for (const link of links) {
-      try {
-        await link.transfer.send(file);
-        toast(`文件 ${file.name} 已发送给观看端`, "success");
-      } catch (err) {
-        toast(`发送失败：${(err as Error).message}`, "danger");
-      }
+    const job: FileJob = {
+      id: `fj_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+      name: file.name,
+      size: file.size,
+      createdAt: Date.now(),
+      targets: chosen.map((v) => ({
+        deviceId: v.deviceId,
+        name: v.deviceName || "观看端",
+        state: "queued",
+        progress: 0,
+      })),
+    };
+    setFileJobs((prev) => [job, ...prev]);
+    enqueueFileJob(job, file);
+    cancelPendingFile();
+  }
+
+  function remindFileTarget(job: FileJob, target: FileTarget): void {
+    const link = linksRef.current.get(target.deviceId);
+    if (!link || !target.fileId) {
+      toast("该观看端已断开，无法提醒", "warning");
+      return;
     }
-    setFileProg(null);
+    if (!link.transfer.remind(target.fileId, job.name)) {
+      toast("提醒发送失败：数据通道未就绪", "danger");
+      return;
+    }
+    updateFileTarget(job.id, target.deviceId, { remindedAt: Date.now() });
+    toast(`已提醒「${target.name}」下载 ${job.name}`, "success");
   }
 
   // ---- 控制授权（FR-CTRL）----
@@ -1114,28 +1293,176 @@ export function SenderPage() {
                 : ""}{" "}
               · 权益 {entitlement.plan}
             </div>
-            <label className="field">
-              发送文件给观看端
-              <input
-                type="file"
-                onChange={(e) => {
-                  const f = e.target.files?.[0];
-                  if (f) void sendFileToViewers(f);
-                  e.target.value = "";
-                }}
-              />
-            </label>
-            {fileProg && (
-              <div>
-                <div className="caption">
-                  {fileProg.name} · <span className="num">{formatBytes(fileProg.sent)}</span> /{" "}
-                  <span className="num">{formatBytes(fileProg.total)}</span>
+            <hr className="sep" />
+            <div className="file-section">
+              <div className="file-section-head">
+                <div>
+                  <div className="file-section-title">文件传输</div>
+                  <div className="caption">选择文件后勾选接收人；对方接受后才会开始传输，并回传接收/下载状态。</div>
                 </div>
-                <div className="progress">
-                  <i style={{ width: `${fileProg.total ? (fileProg.sent / fileProg.total) * 100 : 0}%` }} />
-                </div>
+                <span className="tag">{viewers.length} 个观看端</span>
               </div>
-            )}
+
+              <div
+                className={`file-drop ${fileDragOver ? "drag" : ""}`}
+                role="button"
+                tabIndex={0}
+                onClick={() => fileInputRef.current?.click()}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") fileInputRef.current?.click();
+                }}
+                onDragOver={(e) => {
+                  e.preventDefault();
+                  setFileDragOver(true);
+                }}
+                onDragLeave={() => setFileDragOver(false)}
+                onDrop={(e) => {
+                  e.preventDefault();
+                  setFileDragOver(false);
+                  chooseFile(e.dataTransfer.files?.[0]);
+                }}
+              >
+                <div className="file-drop-icon">↑</div>
+                <div className="file-drop-text">
+                  <strong>选择文件</strong> <span>或拖到这里</span>
+                  <div className="caption">支持任意类型 · 可指定接收人 · 对方确认后才传输</div>
+                </div>
+                <button
+                  type="button"
+                  className="btn btn-sm"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    fileInputRef.current?.click();
+                  }}
+                >
+                  浏览…
+                </button>
+                <input
+                  ref={fileInputRef}
+                  className="file-input-hidden"
+                  type="file"
+                  onChange={(e) => {
+                    chooseFile(e.target.files?.[0]);
+                    e.target.value = "";
+                  }}
+                />
+              </div>
+
+              {pendingFile && (
+                <div className="file-pending">
+                  <div className="file-pending-head">
+                    <span className="file-item-icon">FILE</span>
+                    <div className="file-pending-info">
+                      <strong title={pendingFile.name}>{pendingFile.name}</strong>
+                      <div className="caption">{formatBytes(pendingFile.size)}</div>
+                    </div>
+                    <button type="button" className="icon-btn file-close" title="取消" onClick={cancelPendingFile}>
+                      ×
+                    </button>
+                  </div>
+                  <div className="file-pending-recipients">
+                    <div className="row" style={{ justifyContent: "space-between" }}>
+                      <span className="caption">发送给</span>
+                      {viewers.length > 0 && (
+                        <button type="button" className="btn btn-sm btn-ghost" onClick={toggleAllFileTargets}>
+                          {selectedTargets.length === viewers.length ? "取消全选" : "全选"}
+                        </button>
+                      )}
+                    </div>
+                    {viewers.length === 0 ? (
+                      <div className="caption">还没有观看端加入，先让对方进入房间再来发送。</div>
+                    ) : (
+                      <div className="recipient-pick">
+                        {viewers.map((v) => {
+                          const on = selectedTargets.includes(v.deviceId);
+                          return (
+                            <label key={v.deviceId} className={`recipient-chip ${on ? "on" : ""}`}>
+                              <input type="checkbox" checked={on} onChange={() => toggleFileTarget(v.deviceId)} />
+                              <span>{v.deviceName || "观看端"}</span>
+                            </label>
+                          );
+                        })}
+                      </div>
+                    )}
+                  </div>
+                  <div className="row" style={{ justifyContent: "flex-end" }}>
+                    <button type="button" className="btn" onClick={cancelPendingFile}>
+                      取消
+                    </button>
+                    <button
+                      type="button"
+                      className="btn btn-primary"
+                      disabled={selectedTargets.length === 0}
+                      onClick={confirmSendFile}
+                    >
+                      发送给 {selectedTargets.length} 人
+                    </button>
+                  </div>
+                </div>
+              )}
+
+              {fileJobs.length > 0 && (
+                <div className="file-jobs">
+                  {fileJobs.map((job) => {
+                    const downloaded = job.targets.filter((t) => t.state === "downloaded").length;
+                    return (
+                      <div className="file-job" key={job.id}>
+                        <div className="file-job-head">
+                          <div className="file-job-title">
+                            <span className="file-item-icon small">FILE</span>
+                            <div style={{ minWidth: 0 }}>
+                              <div className="file-job-name" title={job.name}>
+                                {job.name}
+                              </div>
+                              <div className="caption">
+                                {formatBytes(job.size)} · {job.targets.length} 人
+                              </div>
+                            </div>
+                          </div>
+                          <span className={`tag ${downloaded === job.targets.length ? "success" : ""}`}>
+                            {downloaded}/{job.targets.length} 已下载
+                          </span>
+                        </div>
+                        <div className="file-targets">
+                          {job.targets.map((t) => {
+                            const canRemind = t.state === "sent" || t.state === "received";
+                            return (
+                              <div className="file-target" key={t.deviceId}>
+                                <span className="file-target-name" title={t.name}>
+                                  {t.name}
+                                </span>
+                                {t.state === "sending" && (
+                                  <span className="file-progress">
+                                    <i style={{ width: `${Math.round(t.progress * 100)}%` }} />
+                                  </span>
+                                )}
+                                <span
+                                  className={`file-state ${t.state}`}
+                                  title={t.error ?? FILE_STATE_LABEL[t.state]}
+                                >
+                                  {t.state === "sending"
+                                    ? `${FILE_STATE_LABEL[t.state]} ${Math.round(t.progress * 100)}%`
+                                    : FILE_STATE_LABEL[t.state]}
+                                </span>
+                                {canRemind && (
+                                  <button
+                                    type="button"
+                                    className="btn btn-sm btn-ghost"
+                                    onClick={() => remindFileTarget(job, t)}
+                                  >
+                                    {t.remindedAt ? "再次提醒" : "提醒下载"}
+                                  </button>
+                                )}
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
             <label className="row caption" style={{ gap: 6 }}>
               <input type="checkbox" checked={allowPageCtrl} onChange={(e) => setAllowPageCtrl(e.target.checked)} />
               允许被控端注入本页（Web 演示，系统级注入需原生客户端）

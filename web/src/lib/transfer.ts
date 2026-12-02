@@ -31,6 +31,14 @@ export interface FileTransferOptions {
   onReceiveProgress?: (p: FileSendProgress) => void;
   onAbort?: (fileId: string, reason: string) => void;
   onMeta?: (info: IncomingFileInfo, ack: (ok: boolean, reason?: string) => void) => void;
+  /** 对端已接受文件头（开始正式传输） */
+  onAccepted?: (fileId: string) => void;
+  /** 对端已完整收到并校验通过 */
+  onPeerReceived?: (fileId: string) => void;
+  /** 对端已保存/下载 */
+  onPeerDownloaded?: (fileId: string) => void;
+  /** 对端提醒下载 */
+  onRemind?: (fileId: string, name?: string) => void;
 }
 
 interface IncomingState {
@@ -39,7 +47,8 @@ interface IncomingState {
   received: number;
 }
 
-const ACK_TIMEOUT_MS = 10_000;
+const ACK_TIMEOUT_MS = 60_000;
+type AckResult = "ok" | "rejected" | "timeout";
 
 async function sha256Hex(buf: ArrayBuffer): Promise<string> {
   const digest = await crypto.subtle.digest("SHA-256", buf);
@@ -48,7 +57,7 @@ async function sha256Hex(buf: ArrayBuffer): Promise<string> {
 
 export class FileTransfer {
   private readonly incoming = new Map<string, IncomingState>();
-  private readonly ackWaiters = new Map<string, { resolve: (ok: boolean) => void; timer: ReturnType<typeof setTimeout> }>();
+  private readonly ackWaiters = new Map<string, { resolve: (result: AckResult) => void; timer: ReturnType<typeof setTimeout> }>();
   private readonly pending: Promise<void>[] = [];
   private sending = false;
 
@@ -66,11 +75,27 @@ export class FileTransfer {
     }
   }
 
-  async send(file: File): Promise<void> {
+  /** 接收端：文件已完整收到并校验通过，通知发送端 */
+  notifyReceived(fileId: string): boolean {
+    return this.opts.send("file", JSON.stringify({ ch: "file", t: "received", fileId } satisfies FileFrames));
+  }
+
+  /** 接收端：已保存/下载，通知发送端 */
+  notifyDownloaded(fileId: string): boolean {
+    return this.opts.send("file", JSON.stringify({ ch: "file", t: "downloaded", fileId } satisfies FileFrames));
+  }
+
+  /** 发送端：提醒接收端下载 */
+  remind(fileId: string, name?: string): boolean {
+    return this.opts.send("file", JSON.stringify({ ch: "file", t: "remind", fileId, name } satisfies FileFrames));
+  }
+
+  async send(file: File, fileIdInput?: string): Promise<string> {
     if (this.sending) throw new Error("已有文件正在传输");
     this.sending = true;
-    const fileId = `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
+    const fileId = fileIdInput?.trim() || `f_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 8)}`;
     const totalChunks = Math.max(1, Math.ceil(file.size / FILE_CHUNK_SIZE));
+    let dataStarted = false;
     try {
       let sha256: string | undefined;
       // 小文件计算校验和（大文件避免一次性读入内存）
@@ -88,13 +113,15 @@ export class FileTransfer {
         totalChunks,
       } satisfies FileFrames;
 
-      const acked = new Promise<boolean>((resolve) => {
-        const timer = setTimeout(() => resolve(false), ACK_TIMEOUT_MS);
+      const acked = new Promise<AckResult>((resolve) => {
+        const timer = setTimeout(() => resolve("timeout"), ACK_TIMEOUT_MS);
         this.ackWaiters.set(fileId, { resolve, timer });
       });
       if (!this.opts.send("file", JSON.stringify(meta))) throw new Error("通道未就绪");
-      const ok = await acked;
-      if (!ok) throw new Error("接收端拒绝或未确认文件头");
+      const ack = await acked;
+      if (ack === "rejected") throw new Error("接收方拒绝接收");
+      if (ack !== "ok") throw new Error("接收方未确认（可能未接受或不在线）");
+      dataStarted = true;
 
       let sentBytes = 0;
       for (let i = 0; i < totalChunks; i++) {
@@ -119,8 +146,12 @@ export class FileTransfer {
         });
       }
       this.opts.send("file", JSON.stringify({ ch: "file", t: "done", fileId } satisfies FileFrames));
+      return fileId;
     } catch (err) {
-      this.opts.send("file", JSON.stringify({ ch: "file", t: "abort", fileId, reason: (err as Error).message } satisfies FileFrames));
+      // 对方还没接受（或拒绝）时不要发 abort：接收端没有文件上下文，只会误报“传输中断”
+      if (dataStarted) {
+        this.opts.send("file", JSON.stringify({ ch: "file", t: "abort", fileId, reason: (err as Error).message } satisfies FileFrames));
+      }
       this.opts.onAbort?.(fileId, (err as Error).message);
       throw err;
     } finally {
@@ -161,8 +192,21 @@ export class FileTransfer {
         if (waiter) {
           clearTimeout(waiter.timer);
           this.ackWaiters.delete(frame.fileId);
-          waiter.resolve(frame.ok);
+          if (frame.ok) this.opts.onAccepted?.(frame.fileId);
+          waiter.resolve(frame.ok ? "ok" : "rejected");
         }
+        break;
+      }
+      case "received": {
+        this.opts.onPeerReceived?.(frame.fileId);
+        break;
+      }
+      case "downloaded": {
+        this.opts.onPeerDownloaded?.(frame.fileId);
+        break;
+      }
+      case "remind": {
+        this.opts.onRemind?.(frame.fileId, frame.name);
         break;
       }
       case "done": {
@@ -213,7 +257,9 @@ export class FileTransfer {
       try {
         const actual = await sha256Hex(await blob.arrayBuffer());
         if (actual !== meta.sha256) {
-          this.opts.onAbort?.(meta.fileId, "校验和不一致，文件可能损坏");
+          const reason = "校验和不一致，文件可能损坏";
+          this.opts.send("file", JSON.stringify({ ch: "file", t: "abort", fileId: meta.fileId, reason } satisfies FileFrames));
+          this.opts.onAbort?.(meta.fileId, reason);
           return;
         }
       } catch {

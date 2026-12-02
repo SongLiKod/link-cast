@@ -97,3 +97,42 @@ test("文件传输：拒绝未确认的文件头（ack 超时走 reject 路径�
 
   await assert.rejects(() => a.send(new File([new Uint8Array(8)], "x.bin")), /拒绝|未确认/);
 });
+
+test("文件传输：接收/下载回执与提醒", async () => {
+  let a!: FileTransfer;
+  let b!: FileTransfer;
+  const receipts: string[] = [];
+  const reminds: Array<{ fileId: string; name?: string }> = [];
+
+  b = new FileTransfer({
+    send: (_l, data) => {
+      if (typeof data === "string") a.handleText(data);
+      return true;
+    },
+    onFile: (blob, info) => {
+      assert.equal(info.name, "receipt.txt");
+      assert.equal(blob.size, 3);
+      b.notifyReceived(info.fileId);
+      b.notifyDownloaded(info.fileId);
+    },
+    onMeta: (_i, ack) => ack(true),
+    onRemind: (fileId, name) => reminds.push({ fileId, name }),
+  });
+  a = new FileTransfer({
+    send: (_l, data) => {
+      if (typeof data === "string") b.handleText(data);
+      else b.handleBinary(data);
+      return true;
+    },
+    onPeerReceived: (fileId) => receipts.push(`received:${fileId}`),
+    onPeerDownloaded: (fileId) => receipts.push(`downloaded:${fileId}`),
+  });
+
+  const fileId = await a.send(new File(["abc"], "receipt.txt"), "fj_demo_peer1");
+  await b.whenSettled();
+  assert.equal(fileId, "fj_demo_peer1");
+  assert.deepEqual(receipts, ["received:fj_demo_peer1", "downloaded:fj_demo_peer1"]);
+
+  assert.equal(a.remind(fileId, "receipt.txt"), true);
+  assert.deepEqual(reminds, [{ fileId: "fj_demo_peer1", name: "receipt.txt" }]);
+});

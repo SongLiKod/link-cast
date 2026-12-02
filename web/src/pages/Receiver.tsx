@@ -35,7 +35,7 @@ interface Link {
 const selfId = getViewerDeviceId();
 
 /** 页面构建标记：用于确认浏览器加载的是最新页面（排障用） */
-const WEB_BUILD = "web-2026-12-02-2";
+const WEB_BUILD = "web-2026-12-02-3";
 
 /** iOS/iPadOS 不支持元素全屏，只能走原生视频全屏（自带控制条） */
 const IS_IOS =
@@ -51,6 +51,31 @@ declare global {
       unlockOrientation?: () => void;
     };
   }
+}
+
+interface IncomingFileOffer {
+  key: string;
+  fileId: string;
+  name: string;
+  size: number;
+  mime: string;
+  fromId: string;
+  fromName: string;
+  ack: (ok: boolean, reason?: string) => void;
+}
+
+interface ReceivedFile {
+  key: string;
+  fileId: string;
+  name: string;
+  size: number;
+  mime: string;
+  blob: Blob;
+  fromName: string;
+  receivedAt: number;
+  downloaded: boolean;
+  reminded?: boolean;
+  transfer: FileTransfer;
 }
 
 export function ReceiverPage({ route }: { route: ReceiverRoute }) {
@@ -78,6 +103,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [ctrlGranted, setCtrlGranted] = useState(false);
   const [ctrlActive, setCtrlActive] = useState(false);
   const [fileProg, setFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [outFileProg, setOutFileProg] = useState<{ name: string; sent: number; total: number } | null>(null);
+  const [fileOffers, setFileOffers] = useState<IncomingFileOffer[]>([]);
+  const [receivedFiles, setReceivedFiles] = useState<ReceivedFile[]>([]);
+  const [filePanelOpen, setFilePanelOpen] = useState(false);
   const [isFs, setIsFs] = useState(false);
   /** 安卓网页内核「⛶」用 CSS 铺满的伪全屏（不走 DOM Fullscreen API） */
   const [pseudoFs, setPseudoFs] = useState(false);
@@ -362,20 +391,58 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       onDataChannel: (label, ch) => wireChannel(label, ch),
     });
 
-    const transfer = new FileTransfer({
+    let transfer!: FileTransfer;
+    transfer = new FileTransfer({
       send: (label, data) => session.sendOn(label, data),
       bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
       onReceiveProgress: (p) => setFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
+      onSendProgress: (p) => setOutFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
       onFile: (blob, info) => {
+        const key = `${peerId}:${info.fileId}`;
+        const fromName = room?.peers.find((p) => p.deviceId === peerId)?.deviceName ?? "发送端";
         setFileProg(null);
-        toast(`已收到文件 ${info.name}（${formatBytes(info.size)}），开始下载`, "success");
-        downloadBlob(blob, info.name);
+        setFileOffers((prev) => prev.filter((o) => o.key !== key));
+        setReceivedFiles((prev) => [
+          {
+            key,
+            fileId: info.fileId,
+            name: info.name,
+            size: info.size,
+            mime: info.mime,
+            blob,
+            fromName,
+            receivedAt: Date.now(),
+            downloaded: false,
+            transfer,
+          },
+          ...prev.filter((f) => f.key !== key),
+        ]);
+        // 通知发送端「已完整接收」，但此时还没下载
+        transfer.notifyReceived(info.fileId);
+        setFilePanelOpen(true);
+        toast(`已接收文件 ${info.name}（${formatBytes(info.size)}），请点「保存文件」下载`, "success", 6000);
       },
-      onAbort: (_id, reason) => {
+      onAbort: (fileId, reason) => {
         setFileProg(null);
+        setFileOffers((prev) => prev.filter((o) => o.fileId !== fileId));
         toast(`文件传输中断：${reason}`, "danger");
       },
-      onMeta: (_info, ack) => ack(true),
+      onRemind: (fileId, name) => {
+        toast(`发送方提醒你下载${name ? `「${name}」` : "文件"}`, "warning", 8000);
+        setReceivedFiles((prev) => prev.map((f) => (f.fileId === fileId ? { ...f, reminded: true } : f)));
+        setFilePanelOpen(true);
+      },
+      onMeta: (info, ack) => {
+        const key = `${peerId}:${info.fileId}`;
+        const fromName = room?.peers.find((p) => p.deviceId === peerId)?.deviceName ?? "发送端";
+        // 不自动接受：由观看端在弹窗里点「接收」后才开始传输
+        setFilePanelOpen(false);
+        setFileOffers((prev) =>
+          prev.some((o) => o.key === key)
+            ? prev
+            : [...prev, { key, fileId: info.fileId, name: info.name, size: info.size, mime: info.mime, fromId: peerId, fromName, ack }],
+        );
+      },
     });
 
     const link: Link = { session, transfer, sampler: null, inbox: null };
@@ -1139,9 +1206,37 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     } catch (err) {
       toast(`发送失败：${(err as Error).message}`, "danger");
     } finally {
-      setFileProg(null);
+      setOutFileProg(null);
     }
   }
+
+  /** 观看端确认接收/拒绝文件；只有接收后才开始传输 */
+  function respondFileOffer(offer: IncomingFileOffer, accept: boolean): void {
+    setFileOffers((prev) => prev.filter((o) => o.key !== offer.key));
+    offer.ack(accept, accept ? undefined : "观看端拒绝接收");
+    toast(accept ? `正在接收 ${offer.name}…` : `已拒绝 ${offer.name}`, accept ? "info" : "warning");
+  }
+
+  /** 接收完成后由用户点击保存；同时回传「已下载」状态给发送端 */
+  function downloadReceivedFile(file: ReceivedFile): void {
+    downloadBlob(file.blob, file.name);
+    file.transfer.notifyDownloaded(file.fileId);
+    setReceivedFiles((prev) => prev.map((f) => (f.key === file.key ? { ...f, downloaded: true } : f)));
+    toast(`已保存 ${file.name}`, "success");
+  }
+
+  const pendingFileOffer = fileOffers[0] ?? null;
+  const undownloadedFiles = receivedFiles.filter((f) => !f.downloaded).length;
+
+  useEffect(() => {
+    if (!pendingFileOffer) return;
+    const timer = setTimeout(() => {
+      setFileOffers((prev) => prev.filter((o) => o.key !== pendingFileOffer.key));
+      pendingFileOffer.ack(false, "等待超时");
+      toast("文件接收请求已超时", "warning");
+    }, 55_000);
+    return () => clearTimeout(timer);
+  }, [pendingFileOffer]);
 
   /** 离开房间前确认（全屏时误触右上角会直接退出观看） */
   async function requestHangup(): Promise<void> {
@@ -1287,6 +1382,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           </button>
           <button
             className="btn btn-sm"
+            title="查看收到的文件并保存下载"
+            onClick={() => setFilePanelOpen(true)}
+          >
+            📁 文件{undownloadedFiles > 0 ? ` (${undownloadedFiles})` : ""}
+          </button>
+          <button
+            className="btn btn-sm"
             title="重建信令与画面连接（画面卡住/黑屏时点我）"
             onClick={() => refreshConnection()}
           >
@@ -1297,6 +1399,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             挂断
           </button>
         </div>
+
+        {fileProg && (
+          <div className="file-incoming-progress">
+            <div className="caption">
+              正在接收 {fileProg.name} · <span className="num">{formatBytes(fileProg.sent)}</span> /{" "}
+              <span className="num">{formatBytes(fileProg.total)}</span>
+            </div>
+            <div className="progress">
+              <i style={{ width: `${fileProg.total ? (fileProg.sent / fileProg.total) * 100 : 0}%` }} />
+            </div>
+          </div>
+        )}
 
         <div
           className={`viewer-stage ${pseudoFs ? "pseudo-fullscreen" : ""} ${zoom > 1.001 ? "zoomed" : ""} ${fsUi && !controlsVisible ? "controls-hidden" : ""}`}
@@ -1539,6 +1653,17 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               ⧉
             </button>
             <button
+              className={`stage-btn ${filePanelOpen ? "active" : ""}`}
+              title="收到的文件（接收/保存下载）"
+              aria-label="收到的文件"
+              onClick={() => {
+                setFilePanelOpen(true);
+                showControls();
+              }}
+            >
+              文件{undownloadedFiles > 0 ? ` ${undownloadedFiles}` : ""}
+            </button>
+            <button
               className="stage-btn"
               title={fsUi ? "退出全屏" : "全屏观看"}
               aria-label={fsUi ? "退出全屏" : "全屏观看"}
@@ -1687,14 +1812,14 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             />
           </label>
         </div>
-        {fileProg && (
+        {outFileProg && (
           <div style={{ marginTop: 8 }}>
             <div className="caption">
-              {fileProg.name} · <span className="num">{formatBytes(fileProg.sent)}</span> /{" "}
-              <span className="num">{formatBytes(fileProg.total)}</span>
+              正在发送 {outFileProg.name} · <span className="num">{formatBytes(outFileProg.sent)}</span> /{" "}
+              <span className="num">{formatBytes(outFileProg.total)}</span>
             </div>
             <div className="progress">
-              <i style={{ width: `${fileProg.total ? (fileProg.sent / fileProg.total) * 100 : 0}%` }} />
+              <i style={{ width: `${outFileProg.total ? (outFileProg.sent / outFileProg.total) * 100 : 0}%` }} />
             </div>
           </div>
         )}
@@ -1707,6 +1832,91 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         </div>
         <DiagPanel items={diagItems()} />
       </div>
+
+      {pendingFileOffer && (
+        <div className="modal-scrim" role="presentation">
+          <div className="modal file-offer-modal" role="dialog" aria-modal="true" aria-label="收到文件">
+            <div className="modal-title">收到文件</div>
+            <div className="file-offer-card">
+              <span className="file-item-icon">FILE</span>
+              <div className="file-offer-info">
+                <strong title={pendingFileOffer.name}>{pendingFileOffer.name}</strong>
+                <div className="caption">
+                  {formatBytes(pendingFileOffer.size)} · 来自 {pendingFileOffer.fromName}
+                </div>
+              </div>
+            </div>
+            <div className="modal-body">
+              接收后文件会先保存在本页，需要你点「保存文件」才会下载到电脑。
+              {fileOffers.length > 1 ? ` 还有 ${fileOffers.length - 1} 个文件请求排队中。` : ""}
+            </div>
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => respondFileOffer(pendingFileOffer, false)}>
+                拒绝
+              </button>
+              <button
+                type="button"
+                className="btn btn-primary"
+                autoFocus
+                onClick={() => respondFileOffer(pendingFileOffer, true)}
+              >
+                接收
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {filePanelOpen && (
+        <div className="modal-scrim" role="presentation" onClick={() => setFilePanelOpen(false)}>
+          <div
+            className="modal file-panel-modal"
+            role="dialog"
+            aria-modal="true"
+            aria-label="收到的文件"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="modal-title">
+              收到的文件
+              <span className="tag" style={{ marginLeft: 8 }}>
+                {receivedFiles.length}
+              </span>
+            </div>
+            {receivedFiles.length === 0 ? (
+              <div className="modal-body">还没有收到文件。发送端选择文件并向你发送后，会在这里出现。</div>
+            ) : (
+              <div className="file-list">
+                {receivedFiles.map((f) => (
+                  <div className="file-list-item" key={f.key}>
+                    <span className="file-item-icon small">FILE</span>
+                    <div className="file-list-main">
+                      <div className="file-list-name" title={f.name}>
+                        {f.name}
+                      </div>
+                      <div className="caption">
+                        {formatBytes(f.size)} · 来自 {f.fromName}
+                        {f.downloaded ? " · 已保存" : f.reminded ? " · 对方提醒下载" : ""}
+                      </div>
+                    </div>
+                    {f.downloaded ? (
+                      <span className="tag success">已下载</span>
+                    ) : (
+                      <button type="button" className="btn btn-primary btn-sm" onClick={() => downloadReceivedFile(f)}>
+                        保存文件
+                      </button>
+                    )}
+                  </div>
+                ))}
+              </div>
+            )}
+            <div className="modal-actions">
+              <button type="button" className="btn" onClick={() => setFilePanelOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

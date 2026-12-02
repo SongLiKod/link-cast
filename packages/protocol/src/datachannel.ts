@@ -64,7 +64,20 @@ export type FileMetaFrame = {
 export type FileDoneFrame = { ch: "file"; t: "done"; fileId: string };
 export type FileAbortFrame = { ch: "file"; t: "abort"; fileId: string; reason?: string };
 export type FileMetaAckFrame = { ch: "file"; t: "meta_ack"; fileId: string; ok: boolean; reason?: string };
-export type FileFrames = FileMetaFrame | FileDoneFrame | FileAbortFrame | FileMetaAckFrame;
+/** 接收端已完整收到并校验通过（但可能还没保存/下载） */
+export type FileReceivedFrame = { ch: "file"; t: "received"; fileId: string };
+/** 接收端已把文件保存/下载到本地 */
+export type FileDownloadedFrame = { ch: "file"; t: "downloaded"; fileId: string };
+/** 发送端提醒接收端尽快下载 */
+export type FileRemindFrame = { ch: "file"; t: "remind"; fileId: string; name?: string };
+export type FileFrames =
+  | FileMetaFrame
+  | FileDoneFrame
+  | FileAbortFrame
+  | FileMetaAckFrame
+  | FileReceivedFrame
+  | FileDownloadedFrame
+  | FileRemindFrame;
 
 export type RecordFrame = {
   ch: "rec";
@@ -94,7 +107,17 @@ export function parseFrame(raw: string): DataChannelFrame | null {
       return null;
     }
     case "file": {
-      if (f.t === "meta" || f.t === "done" || f.t === "abort" || f.t === "meta_ack") return data as FileFrames;
+      if (
+        f.t === "meta" ||
+        f.t === "done" ||
+        f.t === "abort" ||
+        f.t === "meta_ack" ||
+        f.t === "received" ||
+        f.t === "downloaded" ||
+        f.t === "remind"
+      ) {
+        return data as FileFrames;
+      }
       return null;
     }
     case "rec": {
