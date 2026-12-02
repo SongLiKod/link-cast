@@ -3,6 +3,7 @@ package app.linkcast.cast
 import android.annotation.SuppressLint
 import android.graphics.Color
 import android.graphics.drawable.ColorDrawable
+import android.net.Uri
 import android.net.http.SslError
 import android.os.Bundle
 import android.view.Gravity
@@ -10,6 +11,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.view.WindowManager
 import android.webkit.SslErrorHandler
+import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebSettings
 import android.webkit.WebView
@@ -17,6 +19,7 @@ import android.webkit.WebViewClient
 import android.widget.Button
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
@@ -37,6 +40,16 @@ class WebViewerActivity : AppCompatActivity() {
     private var fullscreenButton: Button? = null
     private var customView: View? = null
     private var customCallback: WebChromeClient.CustomViewCallback? = null
+    /** 网页里的 <input type=file>：WebView 必须自己接管文件选择，否则点击没有任何反应 */
+    private var fileChooserCallback: ValueCallback<Array<Uri>>? = null
+    private val fileChooserLauncher =
+        registerForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
+            val callback = fileChooserCallback ?: return@registerForActivityResult
+            fileChooserCallback = null
+            callback.onReceiveValue(
+                WebChromeClient.FileChooserParams.parseResult(result.resultCode, result.data),
+            )
+        }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -67,6 +80,8 @@ class WebViewerActivity : AppCompatActivity() {
             cacheMode = WebSettings.LOAD_DEFAULT
             useWideViewPort = true
             loadWithOverviewMode = true
+            allowFileAccess = true
+            allowContentAccess = true
             // 缩放交给接收页自己的双指手势处理，禁止 WebView 把双指当成页面缩放
             setSupportZoom(false)
             builtInZoomControls = false
@@ -74,6 +89,26 @@ class WebViewerActivity : AppCompatActivity() {
             setTextZoom(100)
         }
         view.webChromeClient = object : WebChromeClient() {
+            override fun onShowFileChooser(
+                webView: WebView?,
+                resultCallback: ValueCallback<Array<Uri>>?,
+                fileChooserParams: WebChromeClient.FileChooserParams?,
+            ): Boolean {
+                fileChooserCallback?.onReceiveValue(null)
+                fileChooserCallback = resultCallback
+                if (fileChooserParams == null) {
+                    fileChooserCallback = null
+                    return false
+                }
+                return try {
+                    fileChooserLauncher.launch(fileChooserParams.createIntent())
+                    true
+                } catch (e: Exception) {
+                    fileChooserCallback = null
+                    false
+                }
+            }
+
             override fun onShowCustomView(v: View?, callback: CustomViewCallback?) {
                 if (v == null) return
                 if (customView != null) {
@@ -236,6 +271,8 @@ class WebViewerActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        fileChooserCallback?.onReceiveValue(null)
+        fileChooserCallback = null
         web?.let {
             it.stopLoading()
             it.loadUrl("about:blank")

@@ -1681,6 +1681,7 @@ hr.sep {
   align-items: center;
   gap: 12px;
   padding: 14px;
+  position: relative;
   border: 1.5px dashed var(--border-strong);
   border-radius: 14px;
   background: var(--bg-soft);
@@ -1719,7 +1720,12 @@ hr.sep {
   font-size: 14px;
 }
 .file-input-hidden {
-  display: none;
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  opacity: 0;
+  overflow: hidden;
+  pointer-events: none;
 }
 .file-pending {
   display: flex;
