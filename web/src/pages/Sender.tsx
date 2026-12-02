@@ -353,6 +353,10 @@ export function SenderPage() {
     });
 
     linksRef.current.set(peerId, { session, inbox, transfer, sampler: null });
+    // PeerSession 在构造时同步创建 ctrl/file/meta 数据通道并回调 onDataChannel，
+    // 那时 linksRef 里还没有这个 link，wireChannel 会直接 return（导致收不到
+    // 观看端回的 meta_ack / 文件 / 控制事件）。这里补挂一次通道监听。
+    for (const [label, ch] of session.channels) wireChannel(peerId, label, ch);
     setConnStates((prev) => ({ ...prev, [peerId]: { state: "negotiating", conn: "none" } }));
     void session.createOffer();
     // 应用当前码率 / 降级策略
