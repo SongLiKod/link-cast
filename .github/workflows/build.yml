@@ -113,11 +113,47 @@ jobs:
           # 与 android/build.gradle.kts 中的 AGP 8.13.2 匹配
           gradle-version: '8.13'
 
+      - name: Restore signing keystore
+        env:
+          ANDROID_KEYSTORE_BASE64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
+        run: |
+          set -e
+          if [ -z "$ANDROID_KEYSTORE_BASE64" ]; then
+            echo "::warning::未配置 ANDROID_KEYSTORE_BASE64，release APK 将使用 debug 签名"
+            exit 0
+          fi
+          for name in ANDROID_KEYSTORE_PASSWORD ANDROID_KEY_ALIAS ANDROID_KEY_PASSWORD; do
+            if [ -z "${!name}" ]; then
+              echo "::error::已配置 keystore，但缺少 secret: $name"
+              exit 1
+            fi
+          done
+          echo "$ANDROID_KEYSTORE_BASE64" | base64 --decode > android/app/linkcast-release.jks
+          test -s android/app/linkcast-release.jks
+          echo "Keystore restored: android/app/linkcast-release.jks"
+
       - name: Build APK (debug + release)
         working-directory: android
         # GitHub ubuntu 镜像自带 Android SDK（ANDROID_HOME），缺失组件由 AGP 自动下载
-        # 注意：android/app/build.gradle.kts 的 release 目前沿用 debug 签名，可直接安装测试
+        env:
+          ANDROID_KEYSTORE: ${{ github.workspace }}/android/app/linkcast-release.jks
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: gradle assembleDebug assembleRelease --no-daemon
+
+      - name: Verify release APK signing
+        run: |
+          set -e
+          APKSIGNER="$(find "$ANDROID_HOME/build-tools" -name apksigner -type f | sort -V | tail -n1)"
+          if [ -z "$APKSIGNER" ]; then
+            echo "::warning::apksigner not found, skip verification"
+            exit 0
+          fi
+          "$APKSIGNER" verify --print-certs android/app/build/outputs/apk/release/app-release.apk | head -n 6
 
       - name: Upload APK
         uses: actions/upload-artifact@v4

@@ -34,11 +34,32 @@ android {
         buildConfig = true
     }
 
+    signingConfigs {
+        val keystorePath = System.getenv("ANDROID_KEYSTORE")
+        val storePass = System.getenv("ANDROID_KEYSTORE_PASSWORD")
+        val keyAliasEnv = System.getenv("ANDROID_KEY_ALIAS")
+        val keyPass = System.getenv("ANDROID_KEY_PASSWORD")
+        if (
+            !keystorePath.isNullOrBlank() &&
+            !storePass.isNullOrBlank() &&
+            !keyAliasEnv.isNullOrBlank() &&
+            !keyPass.isNullOrBlank() &&
+            rootProject.file(keystorePath).exists()
+        ) {
+            create("release") {
+                storeFile = rootProject.file(keystorePath)
+                storePassword = storePass
+                keyAlias = keyAliasEnv
+                keyPassword = keyPass
+            }
+        }
+    }
+
     buildTypes {
         release {
-            // v0.1：可安装测试用 debug 签名；正式签名在发布流水线补充
+            // 本地没有配置 keystore 时沿用 debug 签名；CI 配置 secrets 后自动使用正式签名
             isMinifyEnabled = false
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.findByName("release") ?: signingConfigs.getByName("debug")
         }
     }
 

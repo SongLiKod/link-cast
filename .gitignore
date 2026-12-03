@@ -10,3 +10,5 @@ desktop/signal.cjs
 test-results/
 playwright-report/
 release-final/
+android/app/linkcast-release.jks
+android/app/*.keystore

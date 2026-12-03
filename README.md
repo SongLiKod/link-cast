@@ -208,6 +208,31 @@ version=<当前版本号>
 
 升级版本时只需修改这一处。Android、Web、Windows 安装包在构建时会读取它；Windows 端执行 `npm run desktop:build` 会自动同步 `desktop/package.json` 与 `package-lock.json`。
 
+## Android 正式签名（GitHub Actions）
+
+仓库 `Settings → Secrets and variables → Actions` 添加以下 secrets：
+
+| Secret | 内容 |
+|---|---|
+| `ANDROID_KEYSTORE_BASE64` | `.jks` keystore 的 Base64 内容 |
+| `ANDROID_KEYSTORE_PASSWORD` | keystore 密码 |
+| `ANDROID_KEY_ALIAS` | key alias |
+| `ANDROID_KEY_PASSWORD` | key 密码 |
+
+生成 keystore：
+
+```bash
+keytool -genkeypair -v -keystore linkcast-release.jks -alias linkcast -keyalg RSA -keysize 2048 -validity 10000
+```
+
+Windows PowerShell 转 Base64：
+
+```powershell
+[Convert]::ToBase64String([IO.File]::ReadAllBytes("linkcast-release.jks"))
+```
+
+CI 会还原 `android/app/linkcast-release.jks`，release APK 自动使用正式签名；未配置时仍使用 debug 签名。**从 debug 签名切换到正式签名后，旧安装包需要先卸载一次**（签名不同，Android 不允许覆盖安装）。
+
 ## 软件免责声明
 
 本软件为个人兴趣爱好开发产物，仅供个人学习、娱乐、非商业性质免费使用。
