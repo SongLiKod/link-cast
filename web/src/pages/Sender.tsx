@@ -30,16 +30,10 @@ import { sampleOutbound, StatsSampler } from "../lib/stats";
 import {
   getDeviceId,
   getDeviceName,
-  getReceiverOverride,
-  getSignalOverride,
   joinUrlFor,
   joinUrlForCode,
   navigate,
-  normalizeSignalUrl,
-  setReceiverOverride,
-  setSignalOverride,
 } from "../lib/device";
-import { defaultSignalUrl } from "../lib/signaling";
 import { setActiveRoom } from "../lib/activeRoom";
 import { confirmDialog } from "../lib/confirm";
 import { usePersistedState } from "../lib/persist";
@@ -197,9 +191,7 @@ export function SenderPage() {
   const fileSendQueueRef = useRef<Promise<void>>(Promise.resolve());
   const [creating, setCreating] = useState(false);
   const [customCode, setCustomCode] = useState("");
-  /** 高级：自定义信令服务器 / 接收页地址（留空 = 自动） */
-  const [signalInput, setSignalInput] = useState(() => getSignalOverride());
-  const [receiverInput, setReceiverInput] = useState(() => getReceiverOverride());  const [danmakuOn, setDanmakuOn] = useState(true);
+  const [danmakuOn, setDanmakuOn] = useState(true);
   const [danmakuText, setDanmakuText] = useState("");
   const [danmakuFeed, setDanmakuFeed] = useState<DanmakuItem[]>([]);
 
@@ -735,37 +727,6 @@ export function SenderPage() {
     if (ok) signalRef.current?.send("room.kick", { deviceId });
   }
 
-  /** 保存「信令服务器 / 接收页地址」：下次开始投屏生效 */
-  function saveServerSettings(): void {
-    const s = signalInput.trim();
-    if (s && normalizeSignalUrl(s) === null) {
-      toast("信令地址格式应为 host:port 或 ws(s)://…", "warning");
-      return;
-    }
-    setSignalOverride(s);
-    setReceiverOverride(receiverInput.trim());
-    if (roomRef.current) {
-      toast("已保存（当前投屏中，结束后刷新页面生效）", "success");
-    } else {
-      toast("已保存（正在重新加载…）", "success");
-      // 重新加载，确保已创建的信令客户端不再连旧服务器
-      setTimeout(() => window.location.reload(), 300);
-    }
-  }
-
-  function resetServerSettings(): void {
-    setSignalInput("");
-    setReceiverInput("");
-    setSignalOverride("");
-    setReceiverOverride("");
-    if (roomRef.current) {
-      toast("已恢复自动（当前投屏中，结束后刷新页面生效）", "info");
-    } else {
-      toast("已恢复为自动检测", "info");
-      setTimeout(() => window.location.reload(), 300);
-    }
-  }
-
   /** 刷新连接：重建全部观看端会话（信令正常时保持连接，避免服务端把空房间回收） */
   function refreshConnection(): void {
     if (!roomRef.current) {
@@ -1216,40 +1177,9 @@ export function SenderPage() {
                   placeholder="留空自动生成，例如 888888"
                 />
               </label>
-              <details className="adv-settings">
-                <summary>高级：服务器地址 / 接收页地址（可选）</summary>
-                <div className="stack" style={{ marginTop: 10 }}>
-                  <label className="field">
-                    信令服务器
-                    <input
-                      type="text"
-                      value={signalInput}
-                      onChange={(e) => setSignalInput(e.target.value)}
-                      placeholder={`自动（${defaultSignalUrl()}）`}
-                    />
-                  </label>
-                  <label className="field">
-                    接收页地址（二维码/链接用）
-                    <input
-                      type="text"
-                      value={receiverInput}
-                      onChange={(e) => setReceiverInput(e.target.value)}
-                      placeholder={`自动（${location.origin}${location.pathname}）`}
-                    />
-                  </label>
-                  <div className="row">
-                    <button className="btn btn-sm" onClick={saveServerSettings}>
-                      保存
-                    </button>
-                    <button className="btn btn-sm btn-ghost" onClick={resetServerSettings}>
-                      恢复自动
-                    </button>
-                  </div>
-                  <div className="caption">
-                    电脑端默认用当前页面所在机器作为信令服务器，所以不填也能用；填了可连到别的电脑或公网服务器（会写进观看链接）。
-                  </div>
-                </div>
-              </details>
+              <div className="caption">
+                服务器 / 接收页地址请在右上角「服务器」中设置。
+              </div>
               <button
                 className="btn btn-primary btn-lg"
                 disabled={creating || signalStatus === "closed"}
