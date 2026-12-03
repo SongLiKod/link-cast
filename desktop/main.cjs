@@ -1,4 +1,4 @@
-const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, session, shell } = require("electron");
+const { app, BrowserWindow, Menu, desktopCapturer, dialog, ipcMain, nativeImage, session, shell } = require("electron");
 const http = require("node:http");
 const fs = require("node:fs");
 const os = require("node:os");
@@ -31,6 +31,10 @@ const isDev = !app.isPackaged;
 const WEB_ROOT = isDev
   ? path.join(__dirname, "..", "web", "dist")
   : path.join(process.resourcesPath, "web-dist");
+
+const ICON_PATH = app.isPackaged
+  ? path.join(process.resourcesPath, "icon.png")
+  : path.join(__dirname, "build", "icon.png");
 
 const MIME = {
   ".html": "text/html; charset=utf-8",
@@ -246,7 +250,7 @@ async function createWindow() {
     minWidth: 980,
     minHeight: 640,
     title: `LinkCast 联投 v${app.getVersion()}`,
-    icon: path.join(__dirname, "build", "icon.png"),
+    icon: ICON_PATH,
     backgroundColor: "#f7f8fa",
     autoHideMenuBar: true,
     webPreferences: {
@@ -262,6 +266,12 @@ async function createWindow() {
     },
   });
 
+  try {
+    const icon = nativeImage.createFromPath(ICON_PATH);
+    if (!icon.isEmpty()) win.setIcon(icon);
+  } catch {
+    /* 图标加载失败不影响启动 */
+  }
   win.loadURL(`http://localhost:${webPort}/`);
   win.on("closed", () => {
     win = null;

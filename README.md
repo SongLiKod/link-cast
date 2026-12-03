@@ -203,7 +203,7 @@ npm test
 软件版本号统一由仓库根目录的 `version.properties` 管理：
 
 ```properties
-version=0.4.0
+version=<当前版本号>
 ```
 
 升级版本时只需修改这一处。Android、Web、Windows 安装包在构建时会读取它；Windows 端执行 `npm run desktop:build` 会自动同步 `desktop/package.json` 与 `package-lock.json`。
