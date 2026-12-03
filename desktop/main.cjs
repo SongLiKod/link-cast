@@ -245,7 +245,8 @@ async function createWindow() {
     height: 900,
     minWidth: 980,
     minHeight: 640,
-    title: "LinkCast 联投",
+    title: `LinkCast 联投 v${app.getVersion()}`,
+    icon: path.join(__dirname, "build", "icon.png"),
     backgroundColor: "#f7f8fa",
     autoHideMenuBar: true,
     webPreferences: {

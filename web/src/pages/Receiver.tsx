@@ -1431,6 +1431,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           观看 {room ? `房间 ${room.roomCode}` : ""}
           <span className={`tag ${hasVideo ? "success" : "warning"}`}>{hasVideo ? "播放中" : joining ? "加入中…" : "等待画面"}</span>
           <span className="tag" title="页面构建版本（排障用）">{WEB_BUILD}</span>
+          <span className="tag primary" title="软件版本">v{__APP_VERSION__}</span>
           {hasAudio ? (
             <span className={`tag ${muted ? "warning" : "success"}`}>
               {muted ? "有系统声音 · 点「开启声音」" : "🔊 系统声音播放中"}

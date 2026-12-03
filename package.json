@@ -13,9 +13,10 @@
   "scripts": {
     "dev:server": "npm run dev -w signaling-server",
     "dev:web": "npm run dev -w web",
+    "version:sync": "node scripts/sync-version.mjs",
     "build": "npm run build -w web",
-    "desktop:build": "npm run build -w web && npm run build -w desktop",
-    "desktop:start": "npm run build -w web && npm run start -w desktop",
+    "desktop:build": "node scripts/sync-version.mjs && npm run build -w web && npm run build -w desktop",
+    "desktop:start": "node scripts/sync-version.mjs && npm run build -w web && npm run start -w desktop",
     "typecheck": "npm run typecheck --workspaces --if-present",
     "test": "npm run test --workspaces --if-present",
     "lint": "npm run lint --workspaces --if-present"

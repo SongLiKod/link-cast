@@ -67,7 +67,7 @@ npm run dev:server     # 信令服务（tsx watch 热重载）
 ```bash
 # 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
 gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/apk/debug/
-gradle -p android assembleRelease   # 发布包（v0.3.26 沿用 debug 签名，可直接安装）
+gradle -p android assembleRelease   # 发布包（沿用 debug 签名，可直接安装）
 ```
 
 同时具备发送端与观看端两种模式：
@@ -99,7 +99,7 @@ gradle -p android assembleRelease   # 发布包（v0.3.26 沿用 debug 签名，
 - **本机悬浮提示**：三档样式，可在「后台运行与悬浮提示设置」里切换 —— **关闭（默认）**：观看端完全没有遮挡；**小圆点**：14dp 绿点，观看端一个小黑点；**文字条**：`● 正在共享屏幕`，观看端一块黑色遮挡。原因：MediaProjection 会采集整个屏幕，唯一能把悬浮窗从录制里剔除的 API 是 `FLAG_SECURE`，被剔除的区域在观看端必然是黑色，**无法既本机可见又完全不影响画面**。关闭后可在通知栏和首页横幅确认投屏状态。窗口若被系统/目标应用移除，投屏期间每秒自检会自动补回来。
 - 在首页「后台运行与悬浮提示设置」可随时检查/开启悬浮窗权限、忽略电池优化和应用系统设置；小米/华为/OPPO 等还需在系统设置中允许自启动/后台运行。
 
-联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-v0.3.26.apk`），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
+联调步骤：手机与电脑同一 Wi-Fi → 电脑跑 `npm run dev:server` + `npm run dev:web` → 手机安装 APK（`dist/LinkCast-<version>.apk`，版本号以 `dist/` 最新文件为准），填写电脑局域网 IP，点「开始投屏」→ 电脑浏览器打开接收页输入 6 位房间码（或扫手机上的二维码）→ 画面上屏。也可以反向：电脑发送 + 手机 App 用房间码/链接/扫码加入观看。接收页地址默认 `https://<电脑地址>:5173`（自签名证书需在浏览器中确认一次），可在首页「接收页地址」栏改成自己的端口/域名（留空即默认）；需要声音时勾选「转发系统声音」，需要被控时点「被控注入」去系统设置开启无障碍服务。
 
 Windows/网页端连接另一台电脑：点右上角「服务器」，信令服务器填那台电脑的 `IP:8787`（如 `192.168.1.50:8787` 或 `ws://192.168.1.50:8787`），接收页地址可选填 `http://192.168.1.50:<网页端口>`；保存后加入房间和开始投屏都会连到该服务器。留空 = 自动连接本机。
 
@@ -197,6 +197,16 @@ npm test
 - `packages/protocol`：信封校验、能力协商、控制序号、文件分片编解码与帧尺寸上限、免费档约束（12 项）
 - `signaling-server`：创建/加入/审批/密码/踢除/限流/RTC 转发/中继签发/健康检查/Android 契约（18 项，真实 WebSocket）
 - `web`：文件传输往返与进度、控制收件箱防重放（6 项）
+
+## 版本号
+
+软件版本号统一由仓库根目录的 `version.properties` 管理：
+
+```properties
+version=0.4.0
+```
+
+升级版本时只需修改这一处。Android、Web、Windows 安装包在构建时会读取它；Windows 端执行 `npm run desktop:build` 会自动同步 `desktop/package.json` 与 `package-lock.json`。
 
 ## 软件免责声明
 

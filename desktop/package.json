@@ -1,6 +1,6 @@
 {
   "name": "desktop",
-  "version": "0.2.8",
+  "version": "0.4.0",
   "private": true,
   "description": "LinkCast Windows 桌面端（Electron：内置信令服务 + Web 发送/接收页）",
   "author": "LinkCast",
@@ -24,7 +24,8 @@
       "main.cjs",
       "preload.cjs",
       "signal.cjs",
-      "package.json"
+      "package.json",
+      "build/icon.png"
     ],
     "extraResources": [
       {
@@ -33,20 +34,28 @@
       }
     ],
     "win": {
+      "icon": "build/icon.ico",
       "target": [
         {
           "target": "nsis",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         },
         {
           "target": "portable",
-          "arch": ["x64"]
+          "arch": [
+            "x64"
+          ]
         }
       ]
     },
     "nsis": {
       "oneClick": false,
       "allowToChangeInstallationDirectory": true,
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "installerHeaderIcon": "build/icon.ico",
       "artifactName": "LinkCast-Setup-${version}.${ext}"
     },
     "portable": {

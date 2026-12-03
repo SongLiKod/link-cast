@@ -130,7 +130,7 @@ jobs:
 
   release:
     name: 发布 Release
-    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.version != '')
+    if: startsWith(github.ref, 'refs/tags/v') || github.event_name == 'workflow_dispatch'
     needs: [web, windows, android]
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -158,6 +158,9 @@ jobs:
           else
             RAW="${GITHUB_REF_NAME:-${GITHUB_REF:-}}"
             RAW="${RAW#refs/tags/}"
+            if [[ -z "$RAW" || "$EVENT_NAME" == "workflow_dispatch" ]]; then
+              RAW="$(sed -n 's/^version=//p' version.properties | head -n1 | tr -d '[:space:]')"
+            fi
             PRE="false"
           fi
           # 统一成 vX.Y.Z；允许手动输入 0.3.18 或 v0.3.18

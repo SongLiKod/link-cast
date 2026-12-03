@@ -1,7 +1,22 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
 }
+
+// 版本号唯一来源：仓库根目录 version.properties。升级时只改那里。
+val appVersion: String = run {
+    val props = Properties()
+    rootProject.file("../version.properties").inputStream().use { props.load(it) }
+    (props.getProperty("version") ?: "").trim().takeIf { it.isNotEmpty() }
+        ?: error("version.properties 缺少 version")
+}
+val appVersionParts = appVersion.substringBefore("-").substringBefore("+").split(".")
+val appVersionCode: Int =
+    (appVersionParts.getOrNull(0)?.toIntOrNull() ?: 0) * 1_000_000 +
+        (appVersionParts.getOrNull(1)?.toIntOrNull() ?: 0) * 1_000 +
+        (appVersionParts.getOrNull(2)?.toIntOrNull() ?: 0)
 
 android {
     namespace = "app.linkcast.cast"
@@ -11,8 +26,12 @@ android {
         applicationId = "app.linkcast.cast"
         minSdk = 26
         targetSdk = 35
-        versionCode = 39
-        versionName = "0.3.26"
+        versionCode = appVersionCode
+        versionName = appVersion
+    }
+
+    buildFeatures {
+        buildConfig = true
     }
 
     buildTypes {

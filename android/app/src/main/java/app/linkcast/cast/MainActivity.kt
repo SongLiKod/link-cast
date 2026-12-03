@@ -118,6 +118,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.activity_main)
         applySystemBarInsets()
+        findViewById<TextView>(R.id.tvHeaderSub)?.text =
+            "手机投屏到电脑/电视 · 局域网免费 · 无水印 · v${BuildConfig.VERSION_NAME}"
 
         etHost = findViewById(R.id.etHost)
         etReceiver = findViewById(R.id.etReceiver)

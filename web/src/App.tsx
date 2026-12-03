@@ -66,7 +66,7 @@ export function App() {
           <span className="brand-mark">⦿</span>
           <span className="brand-text">
             <span className="brand-name">LinkCast 联投</span>
-            <span className="brand-sub">局域网投屏 · 免登录 · 无广告</span>
+            <span className="brand-sub">局域网投屏 · 免登录 · 无广告 · v{__APP_VERSION__}</span>
           </span>
         </div>
         <nav className="nav-pills" aria-label="主导航">
