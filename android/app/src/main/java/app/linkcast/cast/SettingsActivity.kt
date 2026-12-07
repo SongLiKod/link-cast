@@ -281,6 +281,18 @@ class SettingsActivity : AppCompatActivity() {
             hint("局域网按连续优先自动调节；公网 C 通道未接入时先使用大缓冲稳定回退，不会假装已走 C。")
         }
 
+        // ---- 使用模式 ----
+        card(root, "使用模式（观看优先 / 控制优先）") {
+            radio(
+                "usageMode",
+                listOf(
+                    "watch" to "观看模式：1.5–3 秒缓冲，优先完全不卡",
+                    "control" to "控制模式：120–220ms 低延迟，可丢帧",
+                ),
+            ) { CastEngine.refreshPlayoutHints() }
+            hint("观看模式适合看视频/文档；控制模式适合远程操作。切换后观看端会自动调整缓冲。")
+        }
+
         // ---- 传输 ----
         card(root, "传输方式") {
             radio(

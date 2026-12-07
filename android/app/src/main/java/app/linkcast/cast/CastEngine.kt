@@ -1301,23 +1301,19 @@ object CastEngine {
     private fun networkMode(): String =
         appCtx?.let { prefs(it).getString("networkMode", "lan") } ?: "lan"
 
-    /** 按 6 套体验模式 + 网络场景给观看端建议的缓冲（ms）；0 = 自动 */
+    private fun usageMode(): String =
+        appCtx?.let { prefs(it).getString("usageMode", "watch") } ?: "watch"
+
+    /** 按使用模式 + 网络场景给观看端建议的缓冲（ms） */
     private fun presetPlayoutMs(): Int {
-        val id = appCtx?.let { prefs(it).getString("castPreset", "custom") } ?: "custom"
-        val base = when (id) {
-            "smart" -> 300
-            "clarity" -> 400
-            "smooth" -> 600
-            "lowLatency" -> 150
-            "dataSaver" -> 700
-            "ultra" -> 400
-            else -> 300
+        return if (usageMode() == "control") {
+            if (networkMode() == "wan") 220 else 120
+        } else {
+            if (networkMode() == "wan") 2500 else 1500
         }
-        // 公网 C 通道未接入前，先用更大的安全缓冲；接入后由 C 通道接管
-        return if (networkMode() == "wan") maxOf(600, base + 200) else base
     }
 
-    /** 通过 meta 通道告诉 Web/Windows 接收端本次建议的 jitter buffer 和网络场景 */
+    /** 通过 meta 通道告诉 Web/Windows 接收端本次建议的 jitter buffer、网络场景和使用模式 */
     private fun sendPlayoutHint(peerId: String) {
         val ch = channels[peerId]?.get("meta") ?: return
         if (ch.state() != DataChannel.State.OPEN) return
@@ -1328,13 +1324,15 @@ object CastEngine {
                 .put("t", "playout")
                 .put("bufferMs", presetPlayoutMs())
                 .put("mode", networkMode())
+                .put("usage", usageMode())
                 .toString(),
         )
     }
 
-    /** 设置页修改体验模式/网络场景/手动参数后，立即重新推送观看端缓冲建议 */
+    /** 设置页修改体验模式/网络场景/使用模式/手动参数后，立即重新应用并推送 */
     fun refreshPlayoutHints() {
         main.post {
+            for (peerId in senders.keys.toList()) applySenderParams(peerId)
             for (peerId in channels.keys.toList()) sendPlayoutHint(peerId)
         }
     }
@@ -1366,10 +1364,15 @@ object CastEngine {
         val q = quality(ctx)
         try {
             val params = sender.parameters ?: return
-            val degrade = when (prefs(ctx).getString("castDegradation", "framerate")) {
-                "resolution" -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
-                "balanced" -> org.webrtc.RtpParameters.DegradationPreference.BALANCED
-                else -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            val degrade = if (usageMode() == "control") {
+                // 控制模式优先保帧率：宁可分辨率降，也不要卡操作
+                org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+            } else {
+                when (prefs(ctx).getString("castDegradation", "framerate")) {
+                    "resolution" -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_RESOLUTION
+                    "balanced" -> org.webrtc.RtpParameters.DegradationPreference.BALANCED
+                    else -> org.webrtc.RtpParameters.DegradationPreference.MAINTAIN_FRAMERATE
+                }
             }
             params.degradationPreference = degrade
             for (enc in params.encodings) {
@@ -1852,7 +1855,7 @@ object CastEngine {
                 { state, progress, error ->
                     outgoingFileStatuses[key] = OutgoingFileStatus(fileId, meta.first, peerId, targetName, state, progress, error)
                 },
-                if (networkMode() == "lan") 256 * 1024L else 1024 * 1024L,
+                if (networkMode() == "lan" || usageMode() == "control") 256 * 1024L else 1024 * 1024L,
             )
             fileSenders[peerId] = sender
             fileSendExecutor.execute { sender.send(uri, meta.first, meta.second, meta.third, fileId) }

@@ -147,8 +147,6 @@ interface ExperiencePreset {
   fps: string;
   bitrate: string;
   degradation: DegradationMode;
-  /** 建议观看端使用的抖动缓冲（ms）；0 = 由观看端自动决定 */
-  playoutMs: number;
 }
 
 /** 6 套一键体验模式；下方手动细节仍然保留，改任意一项会切回「自定义」 */
@@ -160,7 +158,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "20000",
     degradation: "auto",
-    playoutMs: 300,
   },
   {
     id: "clarity",
@@ -169,7 +166,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "20000",
     degradation: "maintain-resolution",
-    playoutMs: 400,
   },
   {
     id: "smooth",
@@ -178,7 +174,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "10000",
     degradation: "maintain-framerate",
-    playoutMs: 600,
   },
   {
     id: "lowLatency",
@@ -187,7 +182,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "8000",
     degradation: "maintain-framerate",
-    playoutMs: 150,
   },
   {
     id: "dataSaver",
@@ -196,7 +190,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "3000",
     degradation: "maintain-framerate",
-    playoutMs: 700,
   },
   {
     id: "ultra",
@@ -205,7 +198,6 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "30000",
     degradation: "maintain-resolution",
-    playoutMs: 400,
   },
 ];
 const EXPERIENCE_OPTIONS = [
@@ -239,6 +231,10 @@ export function SenderPage() {
   const [networkModeRaw, setNetworkModeRaw] = usePersistedState("linkcast.network", "lan");
   const networkMode: "lan" | "wan" = networkModeRaw === "wan" ? "wan" : "lan";
   const setNetworkMode = (v: string) => setNetworkModeRaw(v === "wan" ? "wan" : "lan");
+  /** 使用模式：watch = 观看优先（大缓冲/不卡）；control = 控制优先（低延迟/可丢帧） */
+  const [usageModeRaw, setUsageModeRaw] = usePersistedState("linkcast.usage", "watch");
+  const usageMode: "watch" | "control" = usageModeRaw === "control" ? "control" : "watch";
+  const setUsageMode = (v: string) => setUsageModeRaw(v === "control" ? "control" : "watch");
   const setQualityId = (v: string) => setQualityIdRaw(v);
   const codecPref = codecPrefRaw as VideoCodecPreference;
   const setCodecPref = (v: VideoCodecPreference) => setCodecPrefRaw(v);
@@ -285,6 +281,7 @@ export function SenderPage() {
   const qualityIdRef = useRef(qualityId);
   const experienceIdRef = useRef(experienceId);
   const networkModeRef = useRef<"lan" | "wan">(networkMode);
+  const usageModeRef = useRef<"watch" | "control">(usageMode);
   const recRef = useRef(new StreamRecorder());
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 信令重连后是否需要重新入房（room.state 到达时重建会话） */
@@ -345,6 +342,9 @@ export function SenderPage() {
   useEffect(() => {
     networkModeRef.current = networkMode;
   }, [networkMode]);
+  useEffect(() => {
+    usageModeRef.current = usageMode;
+  }, [usageMode]);
   useEffect(() => {
     allowCtrlRef.current = allowPageCtrl;
   }, [allowPageCtrl]);
@@ -588,13 +588,17 @@ export function SenderPage() {
     for (const [label, ch] of session.channels) wireChannel(peerId, label, ch);
     setConnStates((prev) => ({ ...prev, [peerId]: { state: "negotiating", conn: "none" } }));
     void session.createOffer();
-    // 应用当前码率 / 帧率 / 降级策略
+    // 应用当前码率 / 帧率 / 降级策略（控制模式强制保帧率）
     session.applyBitrate(
       effBitrateRef.current,
       effFpsRef.current,
-      networkModeRef.current === "lan" ? Math.max(600, effBitrateRef.current * 0.15) : 300,
+      usageModeRef.current === "control"
+        ? 300
+        : networkModeRef.current === "lan"
+          ? Math.max(600, effBitrateRef.current * 0.15)
+          : 300,
     );
-    session.applyDegradation(degradation);
+    session.applyDegradation(usageModeRef.current === "control" ? "maintain-framerate" : degradation);
   }
 
   function wireChannel(peerId: string, label: string, ch: RTCDataChannel): void {
@@ -866,17 +870,51 @@ export function SenderPage() {
     return networkModeRef.current === "lan" ? Math.max(600, kbps * 0.15) : 300;
   }
 
-  /** 把当前体验模式/网络场景建议的观看端缓冲推给某个观看端（meta 通道，失败静默） */
+  /** 按使用模式/网络场景计算建议缓冲：观看 1.5–2.5s；控制 120–220ms */
+  function targetBufferMs(): number {
+    const usage = usageModeRef.current;
+    if (usage === "control") return networkModeRef.current === "wan" ? 220 : 120;
+    return networkModeRef.current === "wan" ? 2500 : 1500;
+  }
+
+  /** 把当前使用模式/网络场景建议的观看端缓冲推给某个观看端（meta 通道，失败静默） */
   function sendPlayoutHint(peerId: string): void {
     const link = linksRef.current.get(peerId);
     if (!link) return;
-    const preset = EXPERIENCE_PRESETS.find((x) => x.id === experienceIdRef.current);
-    const base = preset?.playoutMs ?? 300;
-    // 公网模式先给更大的安全缓冲；真正的 C 通道由服务端接入后替换
-    const bufferMs = networkModeRef.current === "wan" ? Math.max(500, base + 200) : base;
     link.session.sendOn(
       "meta",
-      JSON.stringify({ ch: "meta", t: "playout", bufferMs, mode: networkModeRef.current }),
+      JSON.stringify({
+        ch: "meta",
+        t: "playout",
+        bufferMs: targetBufferMs(),
+        mode: networkModeRef.current,
+        usage: usageModeRef.current,
+      }),
+    );
+  }
+
+  /** 使用模式切换：观看优先（大缓冲不卡）/ 控制优先（低延迟可丢帧） */
+  function applyUsageMode(value: string): void {
+    const next: "watch" | "control" = value === "control" ? "control" : "watch";
+    setUsageMode(next);
+    usageModeRef.current = next;
+    for (const [peerId, link] of linksRef.current) {
+      // 控制模式强制保帧率；观看模式恢复用户选择的降级策略
+      link.session.applyDegradation(next === "control" ? "maintain-framerate" : degradation);
+      link.session.applyBitrate(
+        effBitrateRef.current,
+        effFpsRef.current,
+        next === "control" ? 300 : minBitrateKbps(effBitrateRef.current),
+      );
+      link.session.requestKeyFrame();
+      sendPlayoutHint(peerId);
+    }
+    toast(
+      next === "watch"
+        ? "已切换到观看模式：1.5–3 秒缓冲，优先完全不卡；网络短暂波动不显示微卡顿"
+        : "已切换到控制模式：120–220ms 低延迟；迟到帧会丢弃，操作优先跟手",
+      "info",
+      7000,
     );
   }
 
@@ -889,8 +927,13 @@ export function SenderPage() {
       link.session.applyBitrate(
         effBitrateRef.current,
         effFpsRef.current,
-        next === "lan" ? Math.max(600, effBitrateRef.current * 0.15) : 300,
+        usageModeRef.current === "control"
+          ? 300
+          : next === "lan"
+            ? Math.max(600, effBitrateRef.current * 0.15)
+            : 300,
       );
+      if (usageModeRef.current === "control") link.session.applyDegradation("maintain-framerate");
       sendPlayoutHint(peerId);
     }
     toast(
@@ -928,7 +971,9 @@ export function SenderPage() {
     const kbps = p.bitrate === "auto" ? q.maxBitrateKbps : Number(p.bitrate);
     for (const [peerId, link] of linksRef.current) {
       link.session.applyBitrate(kbps, fps, minBitrateKbps(kbps));
-      link.session.applyDegradation(p.degradation);
+      link.session.applyDegradation(
+        usageModeRef.current === "control" ? "maintain-framerate" : p.degradation,
+      );
       sendPlayoutHint(peerId);
     }
     const track = streamRef.current?.getVideoTracks()[0];
@@ -1028,7 +1073,8 @@ export function SenderPage() {
   function applyDegradation(value: DegradationMode): void {
     markCustom();
     setDegradation(value);
-    for (const [, link] of linksRef.current) link.session.applyDegradation(value);
+    const effective: DegradationMode = usageModeRef.current === "control" ? "maintain-framerate" : value;
+    for (const [, link] of linksRef.current) link.session.applyDegradation(effective);
     toast("降级策略已更新", "success");
   }
 
@@ -1528,6 +1574,13 @@ export function SenderPage() {
               </select>
             </label>
             <label className="field">
+              使用模式（观看优先 / 控制优先）
+              <select value={usageMode} onChange={(e) => applyUsageMode(e.target.value)}>
+                <option value="watch">观看模式：不卡优先，1.5–3 秒缓冲</option>
+                <option value="control">控制模式：低延迟，120–220ms，可丢帧</option>
+              </select>
+            </label>
+            <label className="field">
               画质档位（全部档位已解锁）
               <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
                 {QUALITY_PRESETS.map((p) => (
@@ -1608,6 +1661,11 @@ export function SenderPage() {
               {networkMode === "lan"
                 ? "局域网：A+B 零卡优先 —— 观看端自动 150–1200ms 动态缓冲，卡顿先加缓冲/请求关键帧，文件传输自动限速。"
                 : "公网：C 方案 —— 需要服务端 SFU/QUIC 通道；未配置时先使用大缓冲稳定回退，不会假装已走 C。"}
+            </div>
+            <div className="caption">
+              {usageMode === "watch"
+                ? "观看模式：1.5–3 秒缓冲，先预缓冲再播；网络波动优先保连续，适合看视频/文档/演示。"
+                : "控制模式：120–220ms 缓冲，迟到帧直接丢，操作优先跟手；允许偶发跳帧，不补缓冲。"}
             </div>
             <div className="caption">
               当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}
