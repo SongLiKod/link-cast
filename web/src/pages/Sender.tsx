@@ -147,6 +147,8 @@ interface ExperiencePreset {
   fps: string;
   bitrate: string;
   degradation: DegradationMode;
+  /** 建议观看端使用的抖动缓冲（ms）；0 = 由观看端自动决定 */
+  playoutMs: number;
 }
 
 /** 6 套一键体验模式；下方手动细节仍然保留，改任意一项会切回「自定义」 */
@@ -158,6 +160,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "20000",
     degradation: "auto",
+    playoutMs: 300,
   },
   {
     id: "clarity",
@@ -166,6 +169,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "20000",
     degradation: "maintain-resolution",
+    playoutMs: 400,
   },
   {
     id: "smooth",
@@ -174,6 +178,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "10000",
     degradation: "maintain-framerate",
+    playoutMs: 600,
   },
   {
     id: "lowLatency",
@@ -182,6 +187,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "60",
     bitrate: "8000",
     degradation: "maintain-framerate",
+    playoutMs: 150,
   },
   {
     id: "dataSaver",
@@ -190,6 +196,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "3000",
     degradation: "maintain-framerate",
+    playoutMs: 700,
   },
   {
     id: "ultra",
@@ -198,6 +205,7 @@ const EXPERIENCE_PRESETS: ExperiencePreset[] = [
     fps: "30",
     bitrate: "30000",
     degradation: "maintain-resolution",
+    playoutMs: 400,
   },
 ];
 const EXPERIENCE_OPTIONS = [
@@ -271,6 +279,7 @@ export function SenderPage() {
   const grantedRef = useRef<Set<string>>(new Set());
   const allowCtrlRef = useRef(false);
   const qualityIdRef = useRef(qualityId);
+  const experienceIdRef = useRef(experienceId);
   const recRef = useRef(new StreamRecorder());
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 信令重连后是否需要重新入房（room.state 到达时重建会话） */
@@ -321,6 +330,9 @@ export function SenderPage() {
   useEffect(() => {
     qualityIdRef.current = qualityId;
   }, [qualityId]);
+  useEffect(() => {
+    experienceIdRef.current = experienceId;
+  }, [experienceId]);
   useEffect(() => {
     allowCtrlRef.current = allowPageCtrl;
   }, [allowPageCtrl]);
@@ -484,6 +496,7 @@ export function SenderPage() {
       onConnectionState: (state, ice) => {
         const conn: "p2p" | "turn" | "none" = ice === "connected" || state === "connected" ? (iceServersRef.current.length > 1 ? "turn" : "p2p") : "none";
         setConnStates((prev) => ({ ...prev, [peerId]: { state, conn } }));
+        if (state === "connected") sendPlayoutHint(peerId);
         if (state === "failed") void onIceFailed(peerId);
       },
       onDataChannel: (label, ch) => wireChannel(peerId, label, ch),
@@ -570,8 +583,10 @@ export function SenderPage() {
         else if (ev.data instanceof ArrayBuffer) link.transfer.handleBinary(ev.data);
         else if (ev.data instanceof Blob) void ev.data.arrayBuffer().then((b) => link.transfer.handleBinary(b));
       };
+    } else if (label === "meta") {
+      // meta 通道由发送端主动采样；通道打开/重建后立即推送当前体验模式的观看端缓冲建议
+      ch.onopen = () => sendPlayoutHint(peerId);
     }
-    // meta 通道由发送端主动采样，无需监听
   }
 
   function handleCtrlFrame(peerId: string, frame: CtrlFrame): void {
@@ -810,9 +825,20 @@ export function SenderPage() {
     }
   }
 
+  /** 把当前体验模式建议的观看端缓冲推给某个观看端（meta 通道，失败静默） */
+  function sendPlayoutHint(peerId: string): void {
+    const link = linksRef.current.get(peerId);
+    if (!link) return;
+    const preset = EXPERIENCE_PRESETS.find((x) => x.id === experienceIdRef.current);
+    const bufferMs = preset?.playoutMs ?? 0;
+    link.session.sendOn("meta", JSON.stringify({ ch: "meta", t: "playout", bufferMs }));
+  }
+
   async function applyExperience(id: string): Promise<void> {
     setExperienceId(id);
+    experienceIdRef.current = id;
     if (id === "custom") {
+      for (const [peerId] of linksRef.current) sendPlayoutHint(peerId);
       toast("已切换到自定义：使用下方手动设置", "info");
       return;
     }
@@ -825,9 +851,10 @@ export function SenderPage() {
     setDegradationRaw(p.degradation);
     const fps = p.fps === "auto" ? q.fps : Number(p.fps);
     const kbps = p.bitrate === "auto" ? q.maxBitrateKbps : Number(p.bitrate);
-    for (const [, link] of linksRef.current) {
+    for (const [peerId, link] of linksRef.current) {
       link.session.applyBitrate(kbps);
       link.session.applyDegradation(p.degradation);
+      sendPlayoutHint(peerId);
     }
     const track = streamRef.current?.getVideoTracks()[0];
     if (track) {

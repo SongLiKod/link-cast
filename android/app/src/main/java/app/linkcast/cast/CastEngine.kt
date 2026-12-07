@@ -1297,6 +1297,34 @@ object CastEngine {
         log("已向 $peerId 发起 offer")
     }
 
+    /** 按 6 套体验模式给观看端建议的缓冲（ms）；0 = 自动 */
+    private fun presetPlayoutMs(): Int {
+        val id = appCtx?.let { prefs(it).getString("castPreset", "custom") } ?: "custom"
+        return when (id) {
+            "smart" -> 300
+            "clarity" -> 400
+            "smooth" -> 600
+            "lowLatency" -> 150
+            "dataSaver" -> 700
+            "ultra" -> 400
+            else -> 0
+        }
+    }
+
+    /** 通过 meta 通道告诉 Web/Windows 接收端本次建议的 jitter buffer */
+    private fun sendPlayoutHint(peerId: String) {
+        val ch = channels[peerId]?.get("meta") ?: return
+        if (ch.state() != DataChannel.State.OPEN) return
+        sendOn(
+            ch,
+            JSONObject()
+                .put("ch", "meta")
+                .put("t", "playout")
+                .put("bufferMs", presetPlayoutMs())
+                .toString(),
+        )
+    }
+
     private fun closePc(peerId: String) {
         pcs.remove(peerId)?.let { runCatching { it.close() } }
         senders.remove(peerId)
@@ -1465,6 +1493,7 @@ object CastEngine {
                         PeerConnection.PeerConnectionState.CONNECTED -> {
                             relayRequested.remove(peerId)
                             applySenderParams(peerId)
+                            sendPlayoutHint(peerId)
                         }
 
                         PeerConnection.PeerConnectionState.FAILED -> {
@@ -1506,6 +1535,8 @@ object CastEngine {
             override fun onBufferedAmountChange(previousAmount: Long) {}
             override fun onStateChange() {
                 log("[$peerId] 通道 $label → ${ch.state()}")
+                // meta 通道刚打开时补推一次观看端缓冲建议（连接状态可能早于通道打开）
+                if (label == "meta" && ch.state() == DataChannel.State.OPEN) sendPlayoutHint(peerId)
             }
 
             override fun onMessage(buffer: DataChannel.Buffer) {

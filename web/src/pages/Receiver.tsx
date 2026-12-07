@@ -140,6 +140,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [dmBarOpen, setDmBarOpen] = useState(false);
   /** 发送端暂停共享（通过 meta 通道通知） */
   const [pausedBySender, setPausedBySender] = useState(false);
+  /** 观看缓冲：follow = 跟随发送端 6 套体验模式；其余为观看端手选的毫秒数 */
+  const [bufferMode, setBufferMode] = usePersistedState("linkcast.buffer", "follow");
+  const bufferModeRef = useRef(bufferMode);
+  /** 发送端通过 meta.playout 推来的建议缓冲（ms，0 = 自动） */
+  const senderPlayoutMsRef = useRef(0);
   const [inPip, setInPip] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
@@ -195,7 +200,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   useEffect(() => {
     activeRef.current = ctrlActive;
   }, [ctrlActive]);
-
+  useEffect(() => {
+    bufferModeRef.current = bufferMode;
+  }, [bufferMode]);
   useEffect(() => {
     receivedFilesRef.current = receivedFiles;
   }, [receivedFiles]);
@@ -390,6 +397,46 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
+  /** 当前观看缓冲（ms）；follow 时用发送端体验模式建议值，0 = 浏览器默认 */
+  function resolvePlayoutMs(): number {
+    const mode = bufferModeRef.current;
+    if (mode !== "follow") return Number(mode) || 0;
+    return senderPlayoutMsRef.current;
+  }
+
+  /** 把缓冲目标应用到视频接收器：Chrome 用 jitterBufferTarget，旧版回退 playoutDelayHint */
+  function applyPlayoutBuffer(): void {
+    const pc = linkRef.current?.session.pc;
+    if (!pc) return;
+    const target = resolvePlayoutMs();
+    for (const receiver of pc.getReceivers()) {
+      if (receiver.track?.kind !== "video") continue;
+      const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
+      try {
+        if ("jitterBufferTarget" in r) r.jitterBufferTarget = target > 0 ? target : null;
+      } catch {
+        /* 浏览器不支持则忽略 */
+      }
+      try {
+        r.playoutDelayHint = target > 0 ? target / 1000 : 0;
+      } catch {
+        /* 浏览器不支持则忽略 */
+      }
+    }
+  }
+
+  function changeBuffer(value: string): void {
+    bufferModeRef.current = value;
+    setBufferMode(value);
+    applyPlayoutBuffer();
+    toast(
+      value === "follow"
+        ? "观看缓冲：跟随发送端体验模式"
+        : `观看缓冲：${value} ms（越大越抗卡顿，但延迟更高）`,
+      "info",
+    );
+  }
+
   function ensureSession(peerId: string): Link {
     if (linkRef.current) return linkRef.current;
     const sig = signalRef.current!;
@@ -420,11 +467,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         setHasVideo(true);
         setHasAudio(stream.getAudioTracks().length > 0);
         setConnState((prev) => ({ ...prev, state: "connected" }));
+        applyPlayoutBuffer();
       },
       onConnectionState: (state, ice) => {
         const conn: "p2p" | "turn" | "none" =
           state === "connected" ? (iceServersRef.current.length > 1 ? "turn" : "p2p") : "none";
         setConnState({ state, conn });
+        if (state === "connected") applyPlayoutBuffer();
         if (state === "failed") void onIceFailed();
       },
       onDataChannel: (label, ch) => wireChannel(label, ch),
@@ -527,7 +576,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       ch.onmessage = (ev) => {
         if (typeof ev.data !== "string") return;
         try {
-          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean };
+          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean; bufferMs?: number };
           if (frame.ch === "meta" && frame.t === "latency.sample" && frame.captureTs) {
             const v = Date.now() - frame.captureTs;
             // 只有双方时钟基本一致时这个值才有意义；负数/离谱值说明时钟不同步，改用统计估算
@@ -538,6 +587,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             }
           } else if (frame.ch === "meta" && frame.t === "pause") {
             setPausedBySender(frame.on === true);
+          } else if (frame.ch === "meta" && frame.t === "playout") {
+            // 发送端按 6 套体验模式给出的缓冲建议
+            const ms = Number(frame.bufferMs ?? 0);
+            senderPlayoutMsRef.current = Number.isFinite(ms) && ms > 0 ? ms : 0;
+            if (bufferModeRef.current === "follow") applyPlayoutBuffer();
           }
         } catch {
           /* 忽略非 JSON */
@@ -1778,6 +1832,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           <button className={`btn btn-sm ${fit === "raw" ? "btn-primary" : ""}`} onClick={() => setFit("raw")}>
             原始比例
           </button>
+          <span className="caption" style={{ marginLeft: 12 }}>观看缓冲</span>
+          <select
+            value={bufferMode}
+            onChange={(e) => changeBuffer(e.target.value)}
+            title="缓冲越大越抗卡顿，但端到端延迟更高；缓冲不会提升画面清晰度"
+            style={{ maxWidth: 150 }}
+          >
+            <option value="follow">跟随发送端</option>
+            <option value="150">低延迟 150ms</option>
+            <option value="400">流畅 400ms</option>
+            <option value="600">很流畅 600ms</option>
+          </select>
           <span className="spacer" />
           {rec.recording && (
             <span className="tag success">
