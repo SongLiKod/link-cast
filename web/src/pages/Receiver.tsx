@@ -153,9 +153,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   /** 观看模式起播/切模式预缓冲 */
   const prebufferTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   /** 动态缓冲目标（局域网零卡模式） */
-  const dynamicBufferRef = useRef(300);
-  const effectiveBufferRef = useRef(300);
-  const [effectiveBufferMs, setEffectiveBufferMs] = useState(300);
+  const dynamicBufferRef = useRef(1500);
+  const effectiveBufferRef = useRef(1500);
+  const [effectiveBufferMs, setEffectiveBufferMs] = useState(1500);
+  /** 当前浏览器是否真的支持抖动缓冲控制 */
+  const [bufferUnsupported, setBufferUnsupported] = useState(false);
   const lastHintRef = useRef(-1);
   const lastAdaptRef = useRef<{
     freezeCount: number;
@@ -468,11 +470,13 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (video?.srcObject && video.paused) void video.play().catch(() => undefined);
   }
 
-  /** 当前观看缓冲（ms）；follow 时用使用模式对应的动态目标 */
+  /** 当前观看缓冲（ms）；follow 时用使用模式对应的动态目标；手选值也要服从模式边界 */
   function resolvePlayoutMs(): number {
+    const base = targetBaseMs();
     const mode = bufferModeRef.current;
-    if (mode !== "follow") return Number(mode) || 0;
-    return dynamicBufferRef.current || targetBaseMs();
+    const chosen = mode === "follow" ? dynamicBufferRef.current || base : Number(mode) || base;
+    // 观看模式不能低于基础大缓冲；控制模式不能被手选值拖到高延迟
+    return usageModeRef.current === "watch" ? Math.max(chosen, base) : Math.min(chosen, base);
   }
 
   /**
@@ -484,21 +488,31 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (!pc) return;
     const target = resolvePlayoutMs();
     updateEffectiveBuffer(target);
+    let supported = false;
+    let checked = 0;
     for (const receiver of pc.getReceivers()) {
       const kind = receiver.track?.kind;
       if (kind !== "video" && kind !== "audio") continue;
+      checked++;
       const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
-      try {
-        if ("jitterBufferTarget" in r) r.jitterBufferTarget = target > 0 ? target : null;
-      } catch {
-        /* 浏览器不支持则忽略 */
+      if ("jitterBufferTarget" in r) {
+        try {
+          r.jitterBufferTarget = target > 0 ? target : null;
+          supported = true;
+        } catch {
+          /* 浏览器不支持则忽略 */
+        }
       }
-      try {
-        r.playoutDelayHint = target > 0 ? target / 1000 : 0;
-      } catch {
-        /* 浏览器不支持则忽略 */
+      if ("playoutDelayHint" in r) {
+        try {
+          r.playoutDelayHint = target > 0 ? target / 1000 : 0;
+          supported = true;
+        } catch {
+          /* 浏览器不支持则忽略 */
+        }
       }
     }
+    if (checked > 0 && !supported) setBufferUnsupported(true);
   }
 
   function showBuffering(ms = 1200): void {
@@ -2064,6 +2078,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             {effectiveBufferMs}ms · {usageMode === "watch" ? "观看模式" : "控制模式"} ·{" "}
             {senderMode === "lan" ? "局域网" : "公网 C"}
           </span>
+          <span
+            className="caption num"
+            title="接收端实测：抖动缓冲停留时间 / 网络抖动 / 累计冻结 / 丢包 / 平均解码耗时"
+          >
+            实测 {sample?.jitterBufferDelayMs ?? 0}ms · 抖动 {sample?.jitterMs ?? 0}ms · 冻结{" "}
+            {sample?.freezeCount ?? 0} · 丢包 {sample?.lossPct ?? 0}% · 解码 {sample?.decodeTimeMs ?? 0}ms
+          </span>
+          {bufferUnsupported && (
+            <span className="tag danger" title="当前浏览器不支持 jitterBufferTarget/playoutDelayHint，观看模式的大缓冲无效">
+              浏览器不支持大缓冲
+            </span>
+          )}
           {senderMode === "wan" && (
             <span className="tag warning" title="公网 C 需要服务端 SFU/QUIC 通道；未配置时当前为大缓冲稳定回退">
               C 通道待配置
