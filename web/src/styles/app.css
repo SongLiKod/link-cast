@@ -1585,6 +1585,15 @@ hr.sep {
   z-index: 3;
 }
 
+/* ---- 观看端状态提示（不覆盖视频画面） ---- */
+.viewer-status {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  min-height: 24px;
+  margin-top: 8px;
+}
+
 /* ---- 高级设置折叠块 ---- */
 .adv-settings {
   border: 1px solid var(--border-line);

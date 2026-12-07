@@ -161,13 +161,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const lastHintRef = useRef(-1);
   const lastAdaptRef = useRef<{
     freezeCount: number;
+    freezeDurationMs: number;
     framesDropped: number;
     stableSince: number;
     lastKeyframeAt: number;
   } | null>(null);
-  /** 卡顿/缓冲提示（不阻塞播放，只做视觉提示） */
+  /** 起播预缓冲（只用于起播/切观看模式，不用于网络波动提示） */
   const [buffering, setBuffering] = useState(false);
-  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  /** 预缓冲期间不把“没有新帧”当成网络冻结 */
+  const prebufferingRef = useRef(false);
+  const pausedBySenderRef = useRef(false);
+  /** 非视频画面上的状态提示（真实冻结/关键帧恢复） */
+  const [statusNotice, setStatusNotice] = useState<{ text: string; kind: "info" | "warning" } | null>(null);
+  const statusNoticeTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const lastFreezeNoticeAtRef = useRef(0);
   const [inPip, setInPip] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
@@ -227,8 +234,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     bufferModeRef.current = bufferMode;
   }, [bufferMode]);
   useEffect(() => {
+    pausedBySenderRef.current = pausedBySender;
+  }, [pausedBySender]);
+  useEffect(() => {
     return () => {
-      if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+      if (statusNoticeTimerRef.current) clearTimeout(statusNoticeTimerRef.current);
       if (prebufferTimerRef.current) clearTimeout(prebufferTimerRef.current);
     };
   }, []);
@@ -445,6 +455,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const video = videoRef.current;
     if (!video) return;
     if (prebufferTimerRef.current) clearTimeout(prebufferTimerRef.current);
+    prebufferingRef.current = true;
     try {
       video.pause();
     } catch {
@@ -453,6 +464,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     setBuffering(true);
     prebufferTimerRef.current = setTimeout(() => {
       prebufferTimerRef.current = null;
+      prebufferingRef.current = false;
       if (usageModeRef.current !== "watch") return;
       void video.play().catch(() => undefined);
       setBuffering(false);
@@ -465,6 +477,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       clearTimeout(prebufferTimerRef.current);
       prebufferTimerRef.current = null;
     }
+    prebufferingRef.current = false;
     setBuffering(false);
     const video = videoRef.current;
     if (video?.srcObject && video.paused) void video.play().catch(() => undefined);
@@ -515,10 +528,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (checked > 0 && !supported) setBufferUnsupported(true);
   }
 
-  function showBuffering(ms = 1200): void {
-    setBuffering(true);
-    if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
-    bufferingTimerRef.current = setTimeout(() => setBuffering(false), ms);
+  /** 非画面状态提示：放在控制区上方，不遮挡视频 */
+  function notifyStatus(text: string, kind: "info" | "warning" = "warning", ms = 2500): void {
+    setStatusNotice({ text, kind });
+    if (statusNoticeTimerRef.current) clearTimeout(statusNoticeTimerRef.current);
+    statusNoticeTimerRef.current = setTimeout(() => setStatusNotice(null), ms);
   }
 
   /** 请求发送端生成关键帧；2 秒内最多一次，避免 PLI 风暴 */
@@ -541,6 +555,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (!prev) {
       lastAdaptRef.current = {
         freezeCount: sample.freezeCount,
+        freezeDurationMs: sample.totalFreezesDurationMs,
         framesDropped: sample.framesDropped,
         stableSince: Date.now(),
         lastKeyframeAt: 0,
@@ -548,23 +563,46 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       return;
     }
     const now = Date.now();
+    // 预缓冲/发送端暂停期间没有新帧是正常的，不能当成网络冻结
+    if (prebufferingRef.current || pausedBySenderRef.current) {
+      lastAdaptRef.current = {
+        freezeCount: sample.freezeCount,
+        freezeDurationMs: sample.totalFreezesDurationMs,
+        framesDropped: sample.framesDropped,
+        stableSince: now,
+        lastKeyframeAt: prev.lastKeyframeAt,
+      };
+      return;
+    }
     const freezeDelta = Math.max(0, sample.freezeCount - prev.freezeCount);
-    const dropDelta = Math.max(0, sample.framesDropped - prev.framesDropped);
+    const freezeDurationDelta = Math.max(0, sample.totalFreezesDurationMs - prev.freezeDurationMs);
     const loss = sample.lossPct;
     const jitter = sample.jitterMs;
-    const bad = freezeDelta > 0 || dropDelta > 0 || loss > 2 || jitter > 50;
-    const good = freezeDelta === 0 && dropDelta === 0 && loss < 0.5 && jitter < 20;
+    // 真正值得提示的冻结：次数增加且累计冻结时长 >=200ms；普通丢帧/抖动不弹提示
+    const realFreeze = freezeDelta > 0 && (freezeDurationDelta >= 200 || sample.totalFreezesDurationMs === 0);
+    // 缓冲控制只看冻结/明显丢包/高抖动；解码器正常丢帧不代表网络需要更大缓冲
+    const bad = freezeDelta > 0 || loss > 5 || jitter > 80;
+    const good = freezeDelta === 0 && loss < 1 && jitter < 30;
 
     if (usageModeRef.current === "control") {
-      // 控制模式不加缓冲：保持低延迟，丢帧/丢包只做关键帧恢复
+      // 控制模式不加缓冲：保持低延迟，真实冻结才提示并请求关键帧
       const base = targetBaseMs();
       if (dynamicBufferRef.current !== base) {
         dynamicBufferRef.current = base;
         applyPlayoutBuffer();
       }
-      if (bad && (freezeDelta > 0 || loss > 3)) requestKeyframe();
+      if (realFreeze) {
+        if (now - lastFreezeNoticeAtRef.current > 8000) {
+          lastFreezeNoticeAtRef.current = now;
+          notifyStatus("网络波动，正在请求关键帧…", "warning", 2500);
+        }
+        requestKeyframe();
+      } else if (loss > 5) {
+        requestKeyframe();
+      }
       lastAdaptRef.current = {
         freezeCount: sample.freezeCount,
+        freezeDurationMs: sample.totalFreezesDurationMs,
         framesDropped: sample.framesDropped,
         stableSince: now,
         lastKeyframeAt: prev.lastKeyframeAt,
@@ -581,8 +619,15 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (bad) {
       target = Math.min(max, Math.max(target, desired) + 250);
       stableSince = now;
-      showBuffering(1800);
-      if (freezeDelta > 0 || loss > 3) requestKeyframe();
+      if (realFreeze) {
+        if (now - lastFreezeNoticeAtRef.current > 8000) {
+          lastFreezeNoticeAtRef.current = now;
+          notifyStatus("画面缓冲中，正在自动恢复…", "warning", 2500);
+        }
+        requestKeyframe();
+      } else if (loss > 5) {
+        requestKeyframe();
+      }
     } else if (good) {
       if (stableSince === 0) stableSince = now;
       if (now - stableSince > 10_000 && target > min) {
@@ -599,6 +644,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
     lastAdaptRef.current = {
       freezeCount: sample.freezeCount,
+      freezeDurationMs: sample.totalFreezesDurationMs,
       framesDropped: sample.framesDropped,
       stableSince,
       lastKeyframeAt: prev.lastKeyframeAt,
@@ -838,6 +884,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       clearTimeout(prebufferTimerRef.current);
       prebufferTimerRef.current = null;
     }
+    prebufferingRef.current = false;
     setBuffering(false);
     setCtrlRequested(false);
     setCtrlGranted(false);
@@ -1837,11 +1884,6 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               <span>⏸</span> 发送端已暂停共享
             </div>
           )}
-          {buffering && !pausedBySender && (
-            <div className="cast-paused">
-              <span>◌</span> 网络波动，正在自动补缓冲…
-            </div>
-          )}
 
           {/* 全屏快捷弹幕：小胶囊输入条，10 秒无操作自动收起 */}
           {dmBarOpen && (
@@ -2047,6 +2089,18 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             </button>
           </div>
         </div>
+
+        {(buffering || statusNotice) && (
+          <div className="viewer-status" role="status" aria-live="polite">
+            {buffering ? (
+              <span className="tag warning">起播缓冲中…</span>
+            ) : statusNotice ? (
+              <span className={`tag ${statusNotice.kind === "warning" ? "warning" : "primary"}`}>
+                {statusNotice.text}
+              </span>
+            ) : null}
+          </div>
+        )}
 
         <div className="row" style={{ marginTop: 10 }}>
           <span className="caption">画面适配</span>
