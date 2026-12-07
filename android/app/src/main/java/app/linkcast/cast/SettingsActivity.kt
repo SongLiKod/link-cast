@@ -269,6 +269,18 @@ class SettingsActivity : AppCompatActivity() {
             )
         }
 
+        // ---- 网络场景 ----
+        card(root, "网络场景（决定整套策略）") {
+            radio(
+                "networkMode",
+                listOf(
+                    "lan" to "局域网：A+B 零卡优先（动态缓冲/关键帧恢复/文件限速）",
+                    "wan" to "公网：C 方案（需要服务端 SFU/QUIC 通道）",
+                ),
+            ) { CastEngine.refreshPlayoutHints() }
+            hint("局域网按连续优先自动调节；公网 C 通道未接入时先使用大缓冲稳定回退，不会假装已走 C。")
+        }
+
         // ---- 传输 ----
         card(root, "传输方式") {
             radio(

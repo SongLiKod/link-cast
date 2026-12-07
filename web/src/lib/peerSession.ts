@@ -260,14 +260,27 @@ export class PeerSession {
     return true;
   }
 
-  /** 发送端：对已建立的编码器应用码率上限（kbit/s） */
-  applyBitrate(kbps: number): void {
+  /**
+   * 发送端：应用码率/帧率/优先级。
+   * - maxBitrate 控制上限；
+   * - minBitrate 防止弱网把画面压成马赛克；
+   * - maxFramerate 防止采集端偶尔冲到 120fps 顶爆编码器；
+   * - priority/networkPriority 让视频在拥塞时优先于文件/控制流量。
+   */
+  applyBitrate(kbps: number, fps?: number, minKbps = 0): void {
     for (const sender of this.pc.getSenders()) {
       if (!sender.track) continue;
       const params = sender.getParameters();
       if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
       for (const enc of params.encodings) {
         enc.maxBitrate = kbps * 1000;
+        if (minKbps > 0) {
+          (enc as RTCRtpEncodingParameters & { minBitrate?: number }).minBitrate = minKbps * 1000;
+        }
+        if (fps && fps > 0) enc.maxFramerate = fps;
+        enc.priority = "high";
+        // networkPriority 是较新的标准字段，旧浏览器会忽略
+        (enc as RTCRtpEncodingParameters & { networkPriority?: string }).networkPriority = "high";
       }
       try {
         sender.setParameters(params).catch((err) => console.warn("[PeerSession] setParameters", err));
@@ -275,6 +288,39 @@ export class PeerSession {
         console.warn("[PeerSession] setParameters failed", err);
       }
     }
+  }
+
+  /** 单独调整帧率上限（不改码率） */
+  applyFramerate(fps: number): void {
+    if (!fps || fps <= 0) return;
+    for (const sender of this.pc.getSenders()) {
+      if (sender.track?.kind !== "video") continue;
+      const params = sender.getParameters();
+      if (!params.encodings || params.encodings.length === 0) params.encodings = [{}];
+      for (const enc of params.encodings) enc.maxFramerate = fps;
+      try {
+        sender.setParameters(params).catch(() => undefined);
+      } catch {
+        /* noop */
+      }
+    }
+  }
+
+  /** 主动请求关键帧（Chrome 支持 generateKeyFrame；不支持时由 WebRTC 的 PLI 兜底） */
+  requestKeyFrame(): boolean {
+    let requested = false;
+    for (const sender of this.pc.getSenders()) {
+      if (sender.track?.kind !== "video") continue;
+      const s = sender as RTCRtpSender & { generateKeyFrame?: () => Promise<void> | void };
+      if (typeof s.generateKeyFrame !== "function") continue;
+      try {
+        void s.generateKeyFrame();
+        requested = true;
+      } catch {
+        /* 个别浏览器会抛错，忽略 */
+      }
+    }
+    return requested;
   }
 
   /** 发送端：暂停/恢复视频轨（窗口最小化等场景） */

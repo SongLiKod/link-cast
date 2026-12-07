@@ -156,6 +156,7 @@ object CastEngine {
     private val lastBytes = mutableMapOf<String, Pair<Long, Long>>() // peerId → (bytes, ts)
     private val iceServers = mutableListOf<PeerConnection.IceServer>()
     private var statTick = 0L
+    private var playoutTick = 0
 
     /** 远端候选先于 answer 到达时暂存，setRemoteDescription 成功后补投（§5.6 双向 trickle） */
     private val pendingIce = mutableMapOf<String, MutableList<IceCandidate>>()
@@ -1297,21 +1298,26 @@ object CastEngine {
         log("已向 $peerId 发起 offer")
     }
 
-    /** 按 6 套体验模式给观看端建议的缓冲（ms）；0 = 自动 */
+    private fun networkMode(): String =
+        appCtx?.let { prefs(it).getString("networkMode", "lan") } ?: "lan"
+
+    /** 按 6 套体验模式 + 网络场景给观看端建议的缓冲（ms）；0 = 自动 */
     private fun presetPlayoutMs(): Int {
         val id = appCtx?.let { prefs(it).getString("castPreset", "custom") } ?: "custom"
-        return when (id) {
+        val base = when (id) {
             "smart" -> 300
             "clarity" -> 400
             "smooth" -> 600
             "lowLatency" -> 150
             "dataSaver" -> 700
             "ultra" -> 400
-            else -> 0
+            else -> 300
         }
+        // 公网 C 通道未接入前，先用更大的安全缓冲；接入后由 C 通道接管
+        return if (networkMode() == "wan") maxOf(600, base + 200) else base
     }
 
-    /** 通过 meta 通道告诉 Web/Windows 接收端本次建议的 jitter buffer */
+    /** 通过 meta 通道告诉 Web/Windows 接收端本次建议的 jitter buffer 和网络场景 */
     private fun sendPlayoutHint(peerId: String) {
         val ch = channels[peerId]?.get("meta") ?: return
         if (ch.state() != DataChannel.State.OPEN) return
@@ -1321,11 +1327,12 @@ object CastEngine {
                 .put("ch", "meta")
                 .put("t", "playout")
                 .put("bufferMs", presetPlayoutMs())
+                .put("mode", networkMode())
                 .toString(),
         )
     }
 
-    /** 设置页修改体验模式/手动参数后，立即把新的观看端缓冲建议推给所有在线观看端 */
+    /** 设置页修改体验模式/网络场景/手动参数后，立即重新推送观看端缓冲建议 */
     fun refreshPlayoutHints() {
         main.post {
             for (peerId in channels.keys.toList()) sendPlayoutHint(peerId)
@@ -1698,6 +1705,11 @@ object CastEngine {
         // meta 通道发延迟采样（接收页计算端到端延迟）
         val sample = JSONObject().put("ch", "meta").put("t", "latency.sample").put("captureTs", System.currentTimeMillis()).toString()
         for ((peerId, map) in channels) map["meta"]?.let { sendOn(it, sample) }
+        // meta 不可靠：每 2 秒重发一次缓冲/网络场景，避免单次丢包后观看端一直用默认值
+        playoutTick++
+        if (playoutTick % 2 == 0) {
+            for (peerId in channels.keys.toList()) sendPlayoutHint(peerId)
+        }
 
         // 取第一个观看端做实时统计（多观看端时以首个为准，避免多个回调互相覆盖）
         val entry = pcs.entries.firstOrNull() ?: return
@@ -1840,6 +1852,7 @@ object CastEngine {
                 { state, progress, error ->
                     outgoingFileStatuses[key] = OutgoingFileStatus(fileId, meta.first, peerId, targetName, state, progress, error)
                 },
+                if (networkMode() == "lan") 256 * 1024L else 1024 * 1024L,
             )
             fileSenders[peerId] = sender
             fileSendExecutor.execute { sender.send(uri, meta.first, meta.second, meta.third, fileId) }

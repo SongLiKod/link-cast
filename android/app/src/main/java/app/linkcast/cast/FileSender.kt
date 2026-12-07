@@ -23,6 +23,8 @@ class FileSender(
     private val sendBinary: (ByteBuffer) -> Boolean,
     private val bufferedAmount: () -> Long,
     private val onState: (state: String, progress: Int, error: String?) -> Unit,
+    /** 背压阈值：投屏零卡模式下由 CastEngine 降到 256KB */
+    private val maxBufferedBytes: Long = 1024 * 1024,
 ) {
     @Volatile
     var active: Boolean = false
@@ -114,7 +116,7 @@ class FileSender(
                     if (cancelled) throw IOException(cancelReason)
                     val n = input.read(buffer)
                     if (n < 0) break
-                    while (bufferedAmount() > 1024 * 1024) Thread.sleep(40)
+                    while (bufferedAmount() > maxBufferedBytes) Thread.sleep(40)
                     val chunk = if (n == buffer.size) buffer else buffer.copyOf(n)
                     if (!sendBinary(encodeChunk(id, index, chunk))) throw IOException("文件通道中断")
                     sent += n

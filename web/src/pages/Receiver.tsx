@@ -140,11 +140,28 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [dmBarOpen, setDmBarOpen] = useState(false);
   /** 发送端暂停共享（通过 meta 通道通知） */
   const [pausedBySender, setPausedBySender] = useState(false);
-  /** 观看缓冲：follow = 跟随发送端 6 套体验模式；其余为观看端手选的毫秒数 */
+  /** 观看缓冲：follow = 自动（局域网 A+B 动态缓冲）；其余为观看端手选的毫秒数 */
   const [bufferMode, setBufferMode] = usePersistedState("linkcast.buffer", "follow");
   const bufferModeRef = useRef(bufferMode);
   /** 发送端通过 meta.playout 推来的建议缓冲（ms，0 = 自动） */
   const senderPlayoutMsRef = useRef(0);
+  /** 发送端网络场景：lan = A+B；wan = C（服务端通道） */
+  const [senderMode, setSenderMode] = useState<"lan" | "wan">("lan");
+  const senderModeRef = useRef<"lan" | "wan">("lan");
+  /** 动态缓冲目标（局域网零卡模式） */
+  const dynamicBufferRef = useRef(300);
+  const effectiveBufferRef = useRef(300);
+  const [effectiveBufferMs, setEffectiveBufferMs] = useState(300);
+  const lastHintRef = useRef(-1);
+  const lastAdaptRef = useRef<{
+    freezeCount: number;
+    framesDropped: number;
+    stableSince: number;
+    lastKeyframeAt: number;
+  } | null>(null);
+  /** 卡顿/缓冲提示（不阻塞播放，只做视觉提示） */
+  const [buffering, setBuffering] = useState(false);
+  const bufferingTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const [inPip, setInPip] = useState(false);
   const [danmakuItems, setDanmakuItems] = useState<DanmakuItem[]>([]);
 
@@ -203,6 +220,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   useEffect(() => {
     bufferModeRef.current = bufferMode;
   }, [bufferMode]);
+  useEffect(() => {
+    return () => {
+      if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    };
+  }, []);
   useEffect(() => {
     receivedFilesRef.current = receivedFiles;
   }, [receivedFiles]);
@@ -397,20 +419,33 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
-  /** 当前观看缓冲（ms）；follow 时用发送端体验模式建议值，0 = 浏览器默认 */
+  function updateEffectiveBuffer(target: number): void {
+    const v = Math.max(0, Math.round(target));
+    if (v !== effectiveBufferRef.current) {
+      effectiveBufferRef.current = v;
+      setEffectiveBufferMs(v);
+    }
+  }
+
+  /** 当前观看缓冲（ms）；follow 时用局域网动态目标 */
   function resolvePlayoutMs(): number {
     const mode = bufferModeRef.current;
     if (mode !== "follow") return Number(mode) || 0;
-    return senderPlayoutMsRef.current;
+    return dynamicBufferRef.current || senderPlayoutMsRef.current || 300;
   }
 
-  /** 把缓冲目标应用到视频接收器：Chrome 用 jitterBufferTarget，旧版回退 playoutDelayHint */
+  /**
+   * 把缓冲目标同时应用到视频和音频接收器，保持音画同步。
+   * Chrome 用 jitterBufferTarget，旧版回退 playoutDelayHint；不支持的浏览器静默忽略。
+   */
   function applyPlayoutBuffer(): void {
     const pc = linkRef.current?.session.pc;
     if (!pc) return;
     const target = resolvePlayoutMs();
+    updateEffectiveBuffer(target);
     for (const receiver of pc.getReceivers()) {
-      if (receiver.track?.kind !== "video") continue;
+      const kind = receiver.track?.kind;
+      if (kind !== "video" && kind !== "audio") continue;
       const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
       try {
         if ("jitterBufferTarget" in r) r.jitterBufferTarget = target > 0 ? target : null;
@@ -425,13 +460,90 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
+  function showBuffering(ms = 1200): void {
+    setBuffering(true);
+    if (bufferingTimerRef.current) clearTimeout(bufferingTimerRef.current);
+    bufferingTimerRef.current = setTimeout(() => setBuffering(false), ms);
+  }
+
+  /** 请求发送端生成关键帧；2 秒内最多一次，避免 PLI 风暴 */
+  function requestKeyframe(): void {
+    const now = Date.now();
+    const last = lastAdaptRef.current?.lastKeyframeAt ?? 0;
+    if (now - last < 2000) return;
+    if (lastAdaptRef.current) lastAdaptRef.current.lastKeyframeAt = now;
+    linkRef.current?.session.sendOn("meta", JSON.stringify({ ch: "meta", t: "keyframe" }));
+  }
+
+  /**
+   * 局域网 A+B 动态缓冲控制器：
+   * - 出现冻结/丢帧/丢包/高抖动：快速加 100–250ms，并请求关键帧；
+   * - 连续 10 秒稳定：每次缓慢减 50ms，最低 150ms；
+   * - 上限 1200ms，避免无限加延迟。
+   */
+  function adaptBuffer(sample: StatsSample): void {
+    if (bufferModeRef.current !== "follow" || senderModeRef.current !== "lan") return;
+    const prev = lastAdaptRef.current;
+    if (!prev) {
+      lastAdaptRef.current = {
+        freezeCount: sample.freezeCount,
+        framesDropped: sample.framesDropped,
+        stableSince: Date.now(),
+        lastKeyframeAt: 0,
+      };
+      return;
+    }
+    const now = Date.now();
+    const freezeDelta = Math.max(0, sample.freezeCount - prev.freezeCount);
+    const dropDelta = Math.max(0, sample.framesDropped - prev.framesDropped);
+    const loss = sample.lossPct;
+    const jitter = sample.jitterMs;
+    const bad = freezeDelta > 0 || dropDelta > 0 || loss > 2 || jitter > 50;
+    const good = freezeDelta === 0 && dropDelta === 0 && loss < 0.5 && jitter < 20;
+    let target = dynamicBufferRef.current;
+    let stableSince = prev.stableSince;
+
+    if (bad) {
+      const bump = freezeDelta > 0 ? 250 : jitter > 80 || loss > 5 ? 200 : 100;
+      target = Math.min(1200, target + bump);
+      stableSince = now;
+      showBuffering(1500);
+      if (freezeDelta > 0 || loss > 3) requestKeyframe();
+    } else if (good) {
+      if (stableSince === 0) stableSince = now;
+      if (now - stableSince > 10_000 && target > 200) {
+        target = Math.max(150, target - 50);
+        stableSince = now;
+      }
+    } else {
+      stableSince = now;
+    }
+
+    if (target !== dynamicBufferRef.current) {
+      dynamicBufferRef.current = target;
+      applyPlayoutBuffer();
+    }
+    lastAdaptRef.current = {
+      freezeCount: sample.freezeCount,
+      framesDropped: sample.framesDropped,
+      stableSince,
+      lastKeyframeAt: prev.lastKeyframeAt,
+    };
+  }
+
   function changeBuffer(value: string): void {
     bufferModeRef.current = value;
     setBufferMode(value);
+    if (value === "follow") {
+      dynamicBufferRef.current = Math.max(
+        senderPlayoutMsRef.current || 300,
+        senderModeRef.current === "wan" ? 600 : 300,
+      );
+    }
     applyPlayoutBuffer();
     toast(
       value === "follow"
-        ? "观看缓冲：跟随发送端体验模式"
+        ? "观看缓冲：自动（局域网零卡优先，150–1200ms 动态调节）"
         : `观看缓冲：${value} ms（越大越抗卡顿，但延迟更高）`,
       "info",
     );
@@ -483,6 +595,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     transfer = new FileTransfer({
       send: (label, data) => session.sendOn(label, data),
       bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
+      maxBufferedBytes: senderModeRef.current === "lan" ? 256 * 1024 : 1024 * 1024,
+      chunkDelayMs: senderModeRef.current === "lan" ? 1 : 0,
       onReceiveProgress: (p) => setFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
       onSendProgress: (p) => setOutFileProg({ name: p.name, sent: p.bytesSent, total: p.totalBytes }),
       onFile: (blob, info) => {
@@ -546,6 +660,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     link.sampler = new StatsSampler(session.pc, ({ inbound }) => {
       if (inbound) {
         setSample(inbound);
+        adaptBuffer(inbound);
         // 没有收到发送端时钟样本（跨设备时钟不同步）时，用 RTT/2 + 抖动缓冲估算端到端延迟
         if (Date.now() - lastMetaAtRef.current > 5000) {
           const est = Math.round(inbound.rttMs / 2 + inbound.jitterBufferDelayMs);
@@ -576,7 +691,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       ch.onmessage = (ev) => {
         if (typeof ev.data !== "string") return;
         try {
-          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean; bufferMs?: number };
+          const frame = JSON.parse(ev.data) as { ch: string; t: string; captureTs?: number; on?: boolean; bufferMs?: number; mode?: string };
           if (frame.ch === "meta" && frame.t === "latency.sample" && frame.captureTs) {
             const v = Date.now() - frame.captureTs;
             // 只有双方时钟基本一致时这个值才有意义；负数/离谱值说明时钟不同步，改用统计估算
@@ -588,10 +703,23 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           } else if (frame.ch === "meta" && frame.t === "pause") {
             setPausedBySender(frame.on === true);
           } else if (frame.ch === "meta" && frame.t === "playout") {
-            // 发送端按 6 套体验模式给出的缓冲建议
+            // 发送端推送的缓冲建议 + 网络场景（局域网 A+B / 公网 C）
             const ms = Number(frame.bufferMs ?? 0);
+            const mode: "lan" | "wan" = frame.mode === "wan" ? "wan" : "lan";
+            const modeChanged = senderModeRef.current !== mode;
+            senderModeRef.current = mode;
+            setSenderMode(mode);
             senderPlayoutMsRef.current = Number.isFinite(ms) && ms > 0 ? ms : 0;
-            if (bufferModeRef.current === "follow") applyPlayoutBuffer();
+            const base = Math.max(senderPlayoutMsRef.current || 300, mode === "wan" ? 600 : 300);
+            // 只有发送端建议变化/场景变化时才重置动态目标；重复提示不能把已升高的缓冲打回去
+            if (lastHintRef.current !== base || modeChanged) {
+              lastHintRef.current = base;
+              if (bufferModeRef.current === "follow") {
+                dynamicBufferRef.current = base;
+                lastAdaptRef.current = null;
+                applyPlayoutBuffer();
+              }
+            }
           }
         } catch {
           /* 忽略非 JSON */
@@ -617,6 +745,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     linkRef.current?.sampler?.stop();
     linkRef.current?.session.close();
     linkRef.current = null;
+    lastAdaptRef.current = null;
+    dynamicBufferRef.current = Math.max(senderPlayoutMsRef.current || 300, 300);
+    setBuffering(false);
     setCtrlRequested(false);
     setCtrlGranted(false);
     setCtrlActive(false);
@@ -1615,6 +1746,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
               <span>⏸</span> 发送端已暂停共享
             </div>
           )}
+          {buffering && !pausedBySender && (
+            <div className="cast-paused">
+              <span>◌</span> 网络波动，正在自动补缓冲…
+            </div>
+          )}
 
           {/* 全屏快捷弹幕：小胶囊输入条，10 秒无操作自动收起 */}
           {dmBarOpen && (
@@ -1839,11 +1975,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             title="缓冲越大越抗卡顿，但端到端延迟更高；缓冲不会提升画面清晰度"
             style={{ maxWidth: 150 }}
           >
-            <option value="follow">跟随发送端</option>
+            <option value="follow">自动（零卡优先）</option>
             <option value="150">低延迟 150ms</option>
             <option value="400">流畅 400ms</option>
             <option value="600">很流畅 600ms</option>
+            <option value="800">极稳 800ms</option>
           </select>
+          <span className="caption num" title="当前实际生效的缓冲；自动模式会按抖动/丢包动态调整">
+            {effectiveBufferMs}ms · {senderMode === "lan" ? "局域网 A+B" : "公网 C"}
+          </span>
+          {senderMode === "wan" && (
+            <span className="tag warning" title="公网 C 需要服务端 SFU/QUIC 通道；未配置时当前为大缓冲稳定回退">
+              C 通道待配置
+            </span>
+          )}
           <span className="spacer" />
           {rec.recording && (
             <span className="tag success">

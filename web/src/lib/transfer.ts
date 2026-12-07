@@ -26,6 +26,10 @@ export interface FileTransferOptions {
   send: FileTransport;
   /** 背压：通道缓冲字节数（超阈值时等待） */
   bufferedAmount?: () => number;
+  /** 背压阈值（默认 1MB；投屏零卡模式可降到 256KB） */
+  maxBufferedBytes?: number;
+  /** 每个分片后的让出时间（毫秒），避免文件把视频排队顶爆 */
+  chunkDelayMs?: number;
   onSendProgress?: (p: FileSendProgress) => void;
   onFile?: (blob: Blob, info: IncomingFileInfo) => void;
   onReceiveProgress?: (p: FileSendProgress) => void;
@@ -147,13 +151,15 @@ export class FileTransfer {
         const start = i * FILE_CHUNK_SIZE;
         const slice = file.slice(start, Math.min(start + FILE_CHUNK_SIZE, file.size));
         const buf = await slice.arrayBuffer();
-        // 背压：缓冲超过 1MB 等待排空
-        while ((this.opts.bufferedAmount?.() ?? 0) > 1024 * 1024) {
+        // 背压：缓冲超过阈值等待排空（投屏时可调低，避免文件抢视频带宽）
+        while ((this.opts.bufferedAmount?.() ?? 0) > (this.opts.maxBufferedBytes ?? 1024 * 1024)) {
           await new Promise((r) => setTimeout(r, 40));
         }
         if (!this.opts.send("file", encodeFileChunk(fileId, i, new Uint8Array(buf)))) {
           throw new Error("通道中断");
         }
+        const chunkDelayMs = this.opts.chunkDelayMs ?? 0;
+        if (chunkDelayMs > 0) await new Promise((r) => setTimeout(r, chunkDelayMs));
         sentBytes += buf.byteLength;
         this.opts.onSendProgress?.({
           fileId,

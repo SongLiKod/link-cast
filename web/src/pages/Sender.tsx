@@ -235,6 +235,10 @@ export function SenderPage() {
   const [contentHintPref, setContentHintPref] = usePersistedState("linkcast.contentHint", "detail");
   const [degradationRaw, setDegradationRaw] = usePersistedState("linkcast.degradation", "auto");
   const [icePolicyRaw, setIcePolicyRaw] = usePersistedState("linkcast.transport", "all");
+  /** 网络场景：lan = A+B 零卡优先；wan = C 方案（服务端/SFU 通道，后续接入） */
+  const [networkModeRaw, setNetworkModeRaw] = usePersistedState("linkcast.network", "lan");
+  const networkMode: "lan" | "wan" = networkModeRaw === "wan" ? "wan" : "lan";
+  const setNetworkMode = (v: string) => setNetworkModeRaw(v === "wan" ? "wan" : "lan");
   const setQualityId = (v: string) => setQualityIdRaw(v);
   const codecPref = codecPrefRaw as VideoCodecPreference;
   const setCodecPref = (v: VideoCodecPreference) => setCodecPrefRaw(v);
@@ -280,6 +284,7 @@ export function SenderPage() {
   const allowCtrlRef = useRef(false);
   const qualityIdRef = useRef(qualityId);
   const experienceIdRef = useRef(experienceId);
+  const networkModeRef = useRef<"lan" | "wan">(networkMode);
   const recRef = useRef(new StreamRecorder());
   const recTimerRef = useRef<ReturnType<typeof setInterval> | null>(null);
   /** 信令重连后是否需要重新入房（room.state 到达时重建会话） */
@@ -294,9 +299,13 @@ export function SenderPage() {
   const effFps = fpsOverride === "auto" ? preset.fps : Number(fpsOverride);
   const effBitrateKbps = bitrateOverride === "auto" ? preset.maxBitrateKbps : Number(bitrateOverride);
   const effBitrateRef = useRef(effBitrateKbps);
+  const effFpsRef = useRef(effFps);
   useEffect(() => {
     effBitrateRef.current = effBitrateKbps;
   }, [effBitrateKbps]);
+  useEffect(() => {
+    effFpsRef.current = effFps;
+  }, [effFps]);
 
   useEffect(() => {
     roomRef.current = room;
@@ -333,6 +342,9 @@ export function SenderPage() {
   useEffect(() => {
     experienceIdRef.current = experienceId;
   }, [experienceId]);
+  useEffect(() => {
+    networkModeRef.current = networkMode;
+  }, [networkMode]);
   useEffect(() => {
     allowCtrlRef.current = allowPageCtrl;
   }, [allowPageCtrl]);
@@ -464,13 +476,19 @@ export function SenderPage() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  // ---- 延迟采样：每秒向所有观看端发送 captureTs（§6.6 meta 通道）----
+  // ---- 延迟采样 + 周期性配置推送：每秒 captureTs；每 2 秒重发缓冲/网络模式（meta 不可靠，单发可能丢） ----
   useEffect(() => {
+    let tick = 0;
     const timer = setInterval(() => {
       const frame = JSON.stringify({ ch: "meta", t: "latency.sample", captureTs: Date.now() });
       for (const [, link] of linksRef.current) link.session.sendOn("meta", frame);
+      tick++;
+      if (tick % 2 === 0) {
+        for (const [peerId] of linksRef.current) sendPlayoutHint(peerId);
+      }
     }, 1000);
     return () => clearInterval(timer);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   // ---- 会话管理 ----
@@ -506,6 +524,9 @@ export function SenderPage() {
     const transfer = new FileTransfer({
       send: (label, data) => session.sendOn(label, data),
       bufferedAmount: () => session.channels.get("file")?.bufferedAmount ?? 0,
+      // 投屏时把文件背压降到 256KB，避免大文件把视频排队顶爆
+      maxBufferedBytes: networkModeRef.current === "lan" ? 256 * 1024 : 1024 * 1024,
+      chunkDelayMs: networkModeRef.current === "lan" ? 1 : 0,
       onSendProgress: (p) => {
         const ctx = fileIndexRef.current.get(p.fileId);
         if (!ctx) return;
@@ -567,8 +588,12 @@ export function SenderPage() {
     for (const [label, ch] of session.channels) wireChannel(peerId, label, ch);
     setConnStates((prev) => ({ ...prev, [peerId]: { state: "negotiating", conn: "none" } }));
     void session.createOffer();
-    // 应用当前码率 / 降级策略
-    session.applyBitrate(effBitrateRef.current);
+    // 应用当前码率 / 帧率 / 降级策略
+    session.applyBitrate(
+      effBitrateRef.current,
+      effFpsRef.current,
+      networkModeRef.current === "lan" ? Math.max(600, effBitrateRef.current * 0.15) : 300,
+    );
     session.applyDegradation(degradation);
   }
 
@@ -584,8 +609,19 @@ export function SenderPage() {
         else if (ev.data instanceof Blob) void ev.data.arrayBuffer().then((b) => link.transfer.handleBinary(b));
       };
     } else if (label === "meta") {
-      // meta 通道由发送端主动采样；通道打开/重建后立即推送当前体验模式的观看端缓冲建议
+      // meta 通道：发送端主动采样；同时接收观看端的关键帧请求
       ch.onopen = () => sendPlayoutHint(peerId);
+      ch.onmessage = (ev) => {
+        if (typeof ev.data !== "string") return;
+        try {
+          const frame = JSON.parse(ev.data) as { ch?: string; t?: string };
+          if (frame.ch === "meta" && frame.t === "keyframe") {
+            linksRef.current.get(peerId)?.session.requestKeyFrame();
+          }
+        } catch {
+          /* 忽略非 JSON */
+        }
+      };
     }
   }
 
@@ -825,13 +861,45 @@ export function SenderPage() {
     }
   }
 
-  /** 把当前体验模式建议的观看端缓冲推给某个观看端（meta 通道，失败静默） */
+  /** 弱网下限：局域网零卡模式保 15%（至少 600kbps），公网 300kbps */
+  function minBitrateKbps(kbps: number): number {
+    return networkModeRef.current === "lan" ? Math.max(600, kbps * 0.15) : 300;
+  }
+
+  /** 把当前体验模式/网络场景建议的观看端缓冲推给某个观看端（meta 通道，失败静默） */
   function sendPlayoutHint(peerId: string): void {
     const link = linksRef.current.get(peerId);
     if (!link) return;
     const preset = EXPERIENCE_PRESETS.find((x) => x.id === experienceIdRef.current);
-    const bufferMs = preset?.playoutMs ?? 0;
-    link.session.sendOn("meta", JSON.stringify({ ch: "meta", t: "playout", bufferMs }));
+    const base = preset?.playoutMs ?? 300;
+    // 公网模式先给更大的安全缓冲；真正的 C 通道由服务端接入后替换
+    const bufferMs = networkModeRef.current === "wan" ? Math.max(500, base + 200) : base;
+    link.session.sendOn(
+      "meta",
+      JSON.stringify({ ch: "meta", t: "playout", bufferMs, mode: networkModeRef.current }),
+    );
+  }
+
+  /** 网络场景切换：局域网走 A+B 零卡优先；公网走 C 方案（服务端通道） */
+  function applyNetworkMode(value: string): void {
+    const next: "lan" | "wan" = value === "wan" ? "wan" : "lan";
+    setNetworkMode(next);
+    networkModeRef.current = next;
+    for (const [peerId, link] of linksRef.current) {
+      link.session.applyBitrate(
+        effBitrateRef.current,
+        effFpsRef.current,
+        next === "lan" ? Math.max(600, effBitrateRef.current * 0.15) : 300,
+      );
+      sendPlayoutHint(peerId);
+    }
+    toast(
+      next === "lan"
+        ? "已切换到局域网：A+B 零卡优先（动态缓冲 / 丢帧不冻结 / 关键帧恢复）"
+        : "已切换到公网：C 方案（需要服务端 SFU/QUIC 通道；未配置时使用稳定回退）",
+      "info",
+      7000,
+    );
   }
 
   /** 手动改任意细节 → 切回自定义，并让跟随发送端的观看缓冲回到自动 */
@@ -859,7 +927,7 @@ export function SenderPage() {
     const fps = p.fps === "auto" ? q.fps : Number(p.fps);
     const kbps = p.bitrate === "auto" ? q.maxBitrateKbps : Number(p.bitrate);
     for (const [peerId, link] of linksRef.current) {
-      link.session.applyBitrate(kbps);
+      link.session.applyBitrate(kbps, fps, minBitrateKbps(kbps));
       link.session.applyDegradation(p.degradation);
       sendPlayoutHint(peerId);
     }
@@ -883,10 +951,10 @@ export function SenderPage() {
     if (!next) return;
     setQualityId(id);
     const kbps = bitrateOverride === "auto" ? next.maxBitrateKbps : Number(bitrateOverride);
-    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
+    const fps = fpsOverride === "auto" ? next.fps : Number(fpsOverride);
+    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps, fps, minBitrateKbps(kbps));
     const track = streamRef.current?.getVideoTracks()[0];
     if (track) {
-      const fps = fpsOverride === "auto" ? next.fps : Number(fpsOverride);
       try {
         await track.applyConstraints({
           frameRate: { ideal: fps, max: fps },
@@ -905,6 +973,7 @@ export function SenderPage() {
     markCustom();
     setFpsOverride(value);
     const fps = value === "auto" ? preset.fps : Number(value);
+    for (const [, link] of linksRef.current) link.session.applyFramerate(fps);
     const track = streamRef.current?.getVideoTracks()[0];
     if (!track) return;
     try {
@@ -919,7 +988,7 @@ export function SenderPage() {
     markCustom();
     setBitrateOverride(value);
     const kbps = value === "auto" ? preset.maxBitrateKbps : Number(value);
-    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
+    for (const [, link] of linksRef.current) link.session.applyBitrate(kbps, effFps, minBitrateKbps(kbps));
     toast(`码率上限已设为 ${(kbps / 1000).toFixed(0)} Mbps`, "success");
   }
 
@@ -1452,6 +1521,13 @@ export function SenderPage() {
               </select>
             </label>
             <label className="field">
+              网络场景（决定整套策略）
+              <select value={networkMode} onChange={(e) => applyNetworkMode(e.target.value)}>
+                <option value="lan">局域网（A+B 零卡优先）</option>
+                <option value="wan">公网（C 方案：服务端通道）</option>
+              </select>
+            </label>
+            <label className="field">
               画质档位（全部档位已解锁）
               <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
                 {QUALITY_PRESETS.map((p) => (
@@ -1527,6 +1603,11 @@ export function SenderPage() {
             </div>
             <div className="caption">
               选择体验模式会覆盖下方画质/帧率/码率/降级；手动修改任意细节会自动切回「自定义」，原有配置不会被删除。
+            </div>
+            <div className="caption">
+              {networkMode === "lan"
+                ? "局域网：A+B 零卡优先 —— 观看端自动 150–1200ms 动态缓冲，卡顿先加缓冲/请求关键帧，文件传输自动限速。"
+                : "公网：C 方案 —— 需要服务端 SFU/QUIC 通道；未配置时先使用大缓冲稳定回退，不会假装已走 C。"}
             </div>
             <div className="caption">
               当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}

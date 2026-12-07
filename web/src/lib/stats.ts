@@ -16,6 +16,19 @@ export interface StatsSample {
   framesDecoded: number;
   /** 抖动缓冲平均停留时间（毫秒），用于无时钟同步时估算延迟 */
   jitterBufferDelayMs: number;
+  /** 网络抖动（RFC3550，毫秒） */
+  jitterMs: number;
+  /** 累计冻结次数 / 总冻结时长（毫秒） */
+  freezeCount: number;
+  totalFreezesDurationMs: number;
+  /** 累计丢帧 / NACK / PLI / 已解码关键帧 */
+  framesDropped: number;
+  nackCount: number;
+  pliCount: number;
+  keyFramesDecoded: number;
+  framesReceived: number;
+  /** 平均解码耗时（毫秒/帧） */
+  decodeTimeMs: number;
 }
 
 function pickStat<T extends Record<string, unknown>>(report: RTCStatsReport, type: string): T | undefined {
@@ -65,6 +78,17 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
   const jbDelay = Number(inbound.jitterBufferDelay ?? 0);
   const jbCount = Number(inbound.jitterBufferEmittedCount ?? 0);
   const jitterBufferDelayMs = jbCount > 0 ? Math.round((jbDelay / jbCount) * 1000) : 0;
+  const jitterMs = Math.round(Number(inbound.jitter ?? 0) * 1000);
+  const freezeCount = Number(inbound.freezeCount ?? 0);
+  // totalFreezesDuration 单位是秒
+  const totalFreezesDurationMs = Math.round(Number(inbound.totalFreezesDuration ?? 0) * 1000);
+  const framesDropped = Number(inbound.framesDropped ?? 0);
+  const nackCount = Number(inbound.nackCount ?? 0);
+  const pliCount = Number(inbound.pliCount ?? 0);
+  const keyFramesDecoded = Number(inbound.keyFramesDecoded ?? 0);
+  const framesReceived = Number(inbound.framesReceived ?? 0);
+  const decodeTimeMs =
+    framesDecoded > 0 ? Math.round((Number(inbound.totalDecodeTime ?? 0) / framesDecoded) * 1000) : 0;
 
   return {
     rttMs,
@@ -77,6 +101,15 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
     timestamp: now,
     framesDecoded,
     jitterBufferDelayMs,
+    jitterMs,
+    freezeCount,
+    totalFreezesDurationMs,
+    framesDropped,
+    nackCount,
+    pliCount,
+    keyFramesDecoded,
+    framesReceived,
+    decodeTimeMs,
   };
 }
 
