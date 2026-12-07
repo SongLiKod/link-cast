@@ -140,6 +140,71 @@ const FILE_STATE_LABEL: Record<FileTargetState, string> = {
   failed: "失败",
 };
 
+interface ExperiencePreset {
+  id: string;
+  label: string;
+  qualityId: string;
+  fps: string;
+  bitrate: string;
+  degradation: DegradationMode;
+}
+
+/** 6 套一键体验模式；下方手动细节仍然保留，改任意一项会切回「自定义」 */
+const EXPERIENCE_PRESETS: ExperiencePreset[] = [
+  {
+    id: "smart",
+    label: "智能（推荐）：自动 1080p · 60fps · 20Mbps · 自动降档",
+    qualityId: "auto",
+    fps: "60",
+    bitrate: "20000",
+    degradation: "auto",
+  },
+  {
+    id: "clarity",
+    label: "清晰优先：1080p · 30fps · 20Mbps · 保分辨率",
+    qualityId: "hd",
+    fps: "30",
+    bitrate: "20000",
+    degradation: "maintain-resolution",
+  },
+  {
+    id: "smooth",
+    label: "流畅优先：1080p · 60fps · 10Mbps · 保帧率",
+    qualityId: "hd",
+    fps: "60",
+    bitrate: "10000",
+    degradation: "maintain-framerate",
+  },
+  {
+    id: "lowLatency",
+    label: "低延迟：720p · 60fps · 8Mbps · 保帧率",
+    qualityId: "smooth",
+    fps: "60",
+    bitrate: "8000",
+    degradation: "maintain-framerate",
+  },
+  {
+    id: "dataSaver",
+    label: "省流量/弱网：720p · 30fps · 3Mbps · 兼容优先",
+    qualityId: "smooth",
+    fps: "30",
+    bitrate: "3000",
+    degradation: "maintain-framerate",
+  },
+  {
+    id: "ultra",
+    label: "极致高清：4K · 30fps · 30Mbps（仅局域网/高性能设备）",
+    qualityId: "uhd",
+    fps: "30",
+    bitrate: "30000",
+    degradation: "maintain-resolution",
+  },
+];
+const EXPERIENCE_OPTIONS = [
+  ...EXPERIENCE_PRESETS.map((p) => ({ id: p.id, label: p.label })),
+  { id: "custom", label: "自定义（使用下方手动设置，保留原有配置）" },
+];
+
 export function SenderPage() {
   // ---- UI 状态 ----
   const [signalStatus, setSignalStatus] = useState<SignalStatus>("connecting");
@@ -153,6 +218,8 @@ export function SenderPage() {
   const [mode, setMode] = useState<RoomMode>("open");
   const [password, setPassword] = useState("");
   const [qualityId, setQualityIdRaw] = usePersistedState("linkcast.quality", "hd");
+  /** 6 套体验模式；manual 表示使用下方细粒度设置 */
+  const [experienceId, setExperienceId] = usePersistedState("linkcast.experience", "custom");
   /** 以下为「参数与传输」里的细粒度覆盖项，auto 表示跟随画质档位（选择会被记住） */
   const [fpsOverride, setFpsOverride] = usePersistedState("linkcast.fps", "auto");
   const [bitrateOverride, setBitrateOverride] = usePersistedState("linkcast.bitrate", "auto");
@@ -743,7 +810,41 @@ export function SenderPage() {
     }
   }
 
+  async function applyExperience(id: string): Promise<void> {
+    setExperienceId(id);
+    if (id === "custom") {
+      toast("已切换到自定义：使用下方手动设置", "info");
+      return;
+    }
+    const p = EXPERIENCE_PRESETS.find((x) => x.id === id);
+    if (!p) return;
+    const q = QUALITY_PRESETS.find((x) => x.id === p.qualityId) ?? QUALITY_PRESETS[2]!;
+    setQualityIdRaw(p.qualityId);
+    setFpsOverride(p.fps);
+    setBitrateOverride(p.bitrate);
+    setDegradationRaw(p.degradation);
+    const fps = p.fps === "auto" ? q.fps : Number(p.fps);
+    const kbps = p.bitrate === "auto" ? q.maxBitrateKbps : Number(p.bitrate);
+    for (const [, link] of linksRef.current) {
+      link.session.applyBitrate(kbps);
+      link.session.applyDegradation(p.degradation);
+    }
+    const track = streamRef.current?.getVideoTracks()[0];
+    if (track) {
+      try {
+        await track.applyConstraints({
+          frameRate: { ideal: fps, max: fps },
+          height: { max: q.maxHeight },
+        });
+      } catch {
+        toast("当前采集源不支持该方案的帧率/分辨率，已保留原采集参数", "warning");
+      }
+    }
+    toast(`已应用「${p.label}」`, "success");
+  }
+
   async function changeQuality(id: string): Promise<void> {
+    setExperienceId("custom");
     const next = QUALITY_PRESETS.find((p) => p.id === id);
     if (!next) return;
     setQualityId(id);
@@ -767,6 +868,7 @@ export function SenderPage() {
   // ---- 参数与传输：细粒度参数（改动立即生效，必要时自动重新协商）----
 
   async function applyFps(value: string): Promise<void> {
+    setExperienceId("custom");
     setFpsOverride(value);
     const fps = value === "auto" ? preset.fps : Number(value);
     const track = streamRef.current?.getVideoTracks()[0];
@@ -780,6 +882,7 @@ export function SenderPage() {
   }
 
   function applyBitrate(value: string): void {
+    setExperienceId("custom");
     setBitrateOverride(value);
     const kbps = value === "auto" ? preset.maxBitrateKbps : Number(value);
     for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
@@ -787,6 +890,7 @@ export function SenderPage() {
   }
 
   function applyCodec(value: VideoCodecPreference): void {
+    setExperienceId("custom");
     setCodecPref(value);
     const supported = isCodecSupported(value);
     if (!supported) {
@@ -819,6 +923,7 @@ export function SenderPage() {
   }
 
   function applyDegradation(value: DegradationMode): void {
+    setExperienceId("custom");
     setDegradation(value);
     for (const [, link] of linksRef.current) link.session.applyDegradation(value);
     toast("降级策略已更新", "success");
@@ -1303,6 +1408,16 @@ export function SenderPage() {
           <div className="stack">
             <div className="param-grid">
             <label className="field">
+              体验模式（6 套一键方案）
+              <select value={experienceId} onChange={(e) => void applyExperience(e.target.value)}>
+                {EXPERIENCE_OPTIONS.map((p) => (
+                  <option key={p.id} value={p.id}>
+                    {p.label}
+                  </option>
+                ))}
+              </select>
+            </label>
+            <label className="field">
               画质档位（全部档位已解锁）
               <select value={qualityId} onChange={(e) => void changeQuality(e.target.value)}>
                 {QUALITY_PRESETS.map((p) => (
@@ -1330,10 +1445,13 @@ export function SenderPage() {
                 <option value="auto">跟随档位（{(preset.maxBitrateKbps / 1000).toFixed(0)} Mbps）</option>
                 <option value="1000">1 Mbps（弱网）</option>
                 <option value="2000">2 Mbps</option>
+                <option value="3000">3 Mbps（省流量）</option>
                 <option value="4000">4 Mbps</option>
                 <option value="8000">8 Mbps</option>
+                <option value="10000">10 Mbps</option>
                 <option value="12000">12 Mbps</option>
                 <option value="20000">20 Mbps</option>
+                <option value="30000">30 Mbps（局域网高清）</option>
                 <option value="40000">40 Mbps（局域网超大码率）</option>
               </select>
             </label>
@@ -1372,6 +1490,9 @@ export function SenderPage() {
                 <option value="relay">仅中继（需服务端 TURN）</option>
               </select>
             </label>
+            </div>
+            <div className="caption">
+              选择体验模式会覆盖下方画质/帧率/码率/降级；手动修改任意细节会自动切回「自定义」，原有配置不会被删除。
             </div>
             <div className="caption">
               当前生效：{effFps} fps · {(effBitrateKbps / 1000).toFixed(0)} Mbps 上限 · 编码{" "}

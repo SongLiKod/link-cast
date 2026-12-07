@@ -31,6 +31,55 @@ class SettingsActivity : AppCompatActivity() {
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
 
+    private data class ExperiencePreset(
+        val id: String,
+        val label: String,
+        val quality: String,
+        val fps: String,
+        val bitrate: String,
+        val degradation: String,
+        val profile: String,
+        val codec: String,
+    )
+
+    /** 6 套一键体验模式；下方手动设置仍然保留，改任意一项会切回「自定义」 */
+    private val experiencePresets = listOf(
+        ExperiencePreset(
+            "smart",
+            "智能（推荐）：自动 1080p · 60fps · 20Mbps · 自动降档",
+            "auto", "60", "auto", "balanced", "quality", "auto",
+        ),
+        ExperiencePreset(
+            "clarity",
+            "清晰优先：1080p · 30fps · 20Mbps · 保分辨率",
+            "hd", "30", "20000", "resolution", "quality", "auto",
+        ),
+        ExperiencePreset(
+            "smooth",
+            "流畅优先：1080p · 60fps · 10Mbps · 保帧率",
+            "hd", "60", "10000", "framerate", "quality", "auto",
+        ),
+        ExperiencePreset(
+            "lowLatency",
+            "低延迟：720p · 60fps · 8Mbps · 保帧率",
+            "smooth", "60", "8000", "framerate", "quality", "auto",
+        ),
+        ExperiencePreset(
+            "dataSaver",
+            "省流量/弱网：720p · 30fps · 3Mbps · 兼容优先",
+            "smooth", "30", "3000", "framerate", "compat", "auto",
+        ),
+        ExperiencePreset(
+            "ultra",
+            "极致高清：4K · 30fps · 30Mbps（仅局域网/高性能手机）",
+            "uhd", "30", "30000", "resolution", "quality", "auto",
+        ),
+    )
+
+    private val manualPresetKeys = setOf(
+        "castQuality", "castFps", "castBitrate", "castDegradation", "h264Profile", "castCodec", "castScene",
+    )
+
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         title = "投屏设置"
@@ -40,6 +89,8 @@ class SettingsActivity : AppCompatActivity() {
             .putString("castFps", prefs.getString("castFps", "60") ?: "60")
             // 默认用 H.264 High Profile（同码率更清晰；老设备黑屏可在下面切回兼容）
             .putString("h264Profile", prefs.getString("h264Profile", "quality") ?: "quality")
+            // 没有选择过 6 套体验模式时，默认是「自定义」，不覆盖已有手动设置
+            .putString("castPreset", prefs.getString("castPreset", "custom") ?: "custom")
             .apply()
 
         val root = LinearLayout(this).apply {
@@ -65,12 +116,34 @@ class SettingsActivity : AppCompatActivity() {
             },
         )
 
-        // ---- 使用场景（一键写好画质/帧率/码率/降级策略） ----
-        card(root, "使用场景（一键推荐）") {
+        // ---- 6 套体验模式（新） ----
+        card(root, "体验模式（6 套一键方案）") {
+            val options = experiencePresets.map { it.id to it.label } +
+                ("custom" to "自定义（使用下方手动设置，保留原有配置）")
+            radio("castPreset", options) { id ->
+                if (id == "custom") return@radio
+                val preset = experiencePresets.find { it.id == id } ?: return@radio
+                prefs.edit()
+                    .putString("castQuality", preset.quality)
+                    .putString("castFps", preset.fps)
+                    .putString("castBitrate", preset.bitrate)
+                    .putString("castDegradation", preset.degradation)
+                    .putString("h264Profile", preset.profile)
+                    .putString("castCodec", preset.codec)
+                    .apply()
+                recreate()
+            }
+            hint(
+                "方案会一次性写好画质/帧率/码率/降级策略；下方手动修改任意细节会自动切到「自定义」，原有设置不会被删除。",
+            )
+        }
+
+        // ---- 旧版使用场景（保留） ----
+        card(root, "旧版使用场景（保留，可继续使用）") {
             radio(
                 "castScene",
                 listOf(
-                    "video" to "看视频/动画：1080p · 60fps · 16 Mbps（优先流畅）",
+                    "video" to "看视频/动画：1080p · 60fps · 20 Mbps（优先流畅）",
                     "text" to "看文档/PPT：1080p · 30fps · 12 Mbps（优先清晰）",
                     "save" to "省流量：720p · 30fps · 3 Mbps",
                 ),
@@ -141,10 +214,13 @@ class SettingsActivity : AppCompatActivity() {
                     "auto" to "跟随画质档位（推荐）",
                     "1000" to "1 Mbps（弱网）",
                     "2000" to "2 Mbps",
+                    "3000" to "3 Mbps（省流量）",
                     "4000" to "4 Mbps",
                     "8000" to "8 Mbps",
+                    "10000" to "10 Mbps",
                     "12000" to "12 Mbps",
                     "20000" to "20 Mbps（局域网）",
+                    "30000" to "30 Mbps（局域网高清）",
                 ),
             )
         }
@@ -353,6 +429,14 @@ class SettingsActivity : AppCompatActivity() {
             val rb = g.findViewById<RadioButton>(checkedId) ?: return@setOnCheckedChangeListener
             val value = rb.tag as? String ?: return@setOnCheckedChangeListener
             prefs.edit().putString(key, value).apply()
+            if (key in manualPresetKeys) {
+                val wasCustom = prefs.getString("castPreset", "custom") == "custom"
+                prefs.edit().putString("castPreset", "custom").apply()
+                if (key != "castScene" && !wasCustom) {
+                    recreate()
+                    return@setOnCheckedChangeListener
+                }
+            }
             onChange?.invoke(value)
         }
         addView(group)
