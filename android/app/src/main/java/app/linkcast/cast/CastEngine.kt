@@ -1325,6 +1325,13 @@ object CastEngine {
         )
     }
 
+    /** 设置页修改体验模式/手动参数后，立即把新的观看端缓冲建议推给所有在线观看端 */
+    fun refreshPlayoutHints() {
+        main.post {
+            for (peerId in channels.keys.toList()) sendPlayoutHint(peerId)
+        }
+    }
+
     private fun closePc(peerId: String) {
         pcs.remove(peerId)?.let { runCatching { it.close() } }
         senders.remove(peerId)

@@ -131,6 +131,7 @@ class SettingsActivity : AppCompatActivity() {
                     .putString("h264Profile", preset.profile)
                     .putString("castCodec", preset.codec)
                     .apply()
+                CastEngine.refreshPlayoutHints()
                 recreate()
             }
             hint(
@@ -432,6 +433,7 @@ class SettingsActivity : AppCompatActivity() {
             if (key in manualPresetKeys) {
                 val wasCustom = prefs.getString("castPreset", "custom") == "custom"
                 prefs.edit().putString("castPreset", "custom").apply()
+                if (key != "castScene") CastEngine.refreshPlayoutHints()
                 if (key != "castScene" && !wasCustom) {
                     recreate()
                     return@setOnCheckedChangeListener
