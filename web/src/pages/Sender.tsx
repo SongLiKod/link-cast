@@ -834,6 +834,13 @@ export function SenderPage() {
     link.session.sendOn("meta", JSON.stringify({ ch: "meta", t: "playout", bufferMs }));
   }
 
+  /** 手动改任意细节 → 切回自定义，并让跟随发送端的观看缓冲回到自动 */
+  function markCustom(): void {
+    setExperienceId("custom");
+    experienceIdRef.current = "custom";
+    for (const [peerId] of linksRef.current) sendPlayoutHint(peerId);
+  }
+
   async function applyExperience(id: string): Promise<void> {
     setExperienceId(id);
     experienceIdRef.current = id;
@@ -871,7 +878,7 @@ export function SenderPage() {
   }
 
   async function changeQuality(id: string): Promise<void> {
-    setExperienceId("custom");
+    markCustom();
     const next = QUALITY_PRESETS.find((p) => p.id === id);
     if (!next) return;
     setQualityId(id);
@@ -895,7 +902,7 @@ export function SenderPage() {
   // ---- 参数与传输：细粒度参数（改动立即生效，必要时自动重新协商）----
 
   async function applyFps(value: string): Promise<void> {
-    setExperienceId("custom");
+    markCustom();
     setFpsOverride(value);
     const fps = value === "auto" ? preset.fps : Number(value);
     const track = streamRef.current?.getVideoTracks()[0];
@@ -909,7 +916,7 @@ export function SenderPage() {
   }
 
   function applyBitrate(value: string): void {
-    setExperienceId("custom");
+    markCustom();
     setBitrateOverride(value);
     const kbps = value === "auto" ? preset.maxBitrateKbps : Number(value);
     for (const [, link] of linksRef.current) link.session.applyBitrate(kbps);
@@ -917,7 +924,7 @@ export function SenderPage() {
   }
 
   function applyCodec(value: VideoCodecPreference): void {
-    setExperienceId("custom");
+    markCustom();
     setCodecPref(value);
     const supported = isCodecSupported(value);
     if (!supported) {
@@ -950,7 +957,7 @@ export function SenderPage() {
   }
 
   function applyDegradation(value: DegradationMode): void {
-    setExperienceId("custom");
+    markCustom();
     setDegradation(value);
     for (const [, link] of linksRef.current) link.session.applyDegradation(value);
     toast("降级策略已更新", "success");
