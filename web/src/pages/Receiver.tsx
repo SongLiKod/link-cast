@@ -164,6 +164,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [bufferUnsupported, setBufferUnsupported] = useState(false);
   /** 目标超过浏览器原生 jitterBufferTarget 4s 上限 */
   const [bufferCapped, setBufferCapped] = useState(false);
+  /** 超过 4s 后探测实际是否生效；不生效自动回退 4s，保证音画同步 */
+  const delayProbeAtRef = useRef(0);
+  const delayFallbackRef = useRef(false);
   const lastHintRef = useRef(-1);
   const lastAdaptRef = useRef<{
     freezeCount: number;
@@ -497,6 +500,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const base = targetBaseMs();
     const mode = bufferModeRef.current;
     const chosen = mode === "follow" ? dynamicBufferRef.current || base : Number(mode) || base;
+    // 浏览器不支持超过 4s 时已自动回退，避免继续用无效的大延迟
+    if (usageModeRef.current === "watch" && delayFallbackRef.current) return Math.min(4000, Math.max(chosen, 1000));
     // 观看模式不能低于基础大缓冲；控制模式不能被手选值拖到高延迟
     return usageModeRef.current === "watch" ? Math.max(chosen, base) : Math.min(chosen, base);
   }
@@ -517,18 +522,29 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       const kind = receiver.track?.kind;
       if (kind !== "video" && kind !== "audio") continue;
       checked++;
-      const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
-      if ("jitterBufferTarget" in r) {
+      const r = receiver as unknown as {
+        jitterBufferTarget?: number | null;
+        playoutDelayHint?: number;
+      };
+      if (target > 4000 && "playoutDelayHint" in r) {
+        // 超过 4s：只用 playoutDelayHint（秒），避免和 jitterBufferTarget 冲突导致音画不同步
         try {
-          r.jitterBufferTarget = nativeTarget > 0 ? nativeTarget : null;
+          r.playoutDelayHint = target / 1000;
+          if ("jitterBufferTarget" in r) r.jitterBufferTarget = null;
           supported = true;
         } catch {
           /* 浏览器不支持则忽略 */
         }
-      }
-      if ("playoutDelayHint" in r) {
+      } else if ("jitterBufferTarget" in r) {
         try {
-          // 旧版 Chrome：秒；部分版本可超过 4s，实际值以“实测”为准
+          r.jitterBufferTarget = nativeTarget > 0 ? nativeTarget : null;
+          if ("playoutDelayHint" in r) r.playoutDelayHint = 0;
+          supported = true;
+        } catch {
+          /* 浏览器不支持则忽略 */
+        }
+      } else if ("playoutDelayHint" in r) {
+        try {
           r.playoutDelayHint = target > 0 ? target / 1000 : 0;
           supported = true;
         } catch {
@@ -579,6 +595,38 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const now = Date.now();
     // 预缓冲/发送端暂停期间没有新帧是正常的，不能当成网络冻结
     if (prebufferingRef.current || pausedBySenderRef.current) {
+      lastAdaptRef.current = {
+        freezeCount: sample.freezeCount,
+        freezeDurationMs: sample.totalFreezesDurationMs,
+        framesDropped: sample.framesDropped,
+        stableSince: now,
+        lastKeyframeAt: prev.lastKeyframeAt,
+      };
+      return;
+    }
+    // 超过 4s 的延迟如果浏览器没真正吃到，自动回退到 4s，避免音画不同步
+    if (usageModeRef.current === "watch" && dynamicBufferRef.current > 4000 && !delayFallbackRef.current) {
+      if (!delayProbeAtRef.current) delayProbeAtRef.current = now;
+      const actual = sample.jitterBufferDelayMs;
+      const audio = sample.audioJitterBufferDelayMs;
+      const avGap = audio > 0 ? Math.abs(actual - audio) : 0;
+      const notHonored = actual < dynamicBufferRef.current * 0.5;
+      if (
+        now - delayProbeAtRef.current > 8000 &&
+        sample.framesDecoded > 0 &&
+        (notHonored || avGap > 1500)
+      ) {
+        delayFallbackRef.current = true;
+        dynamicBufferRef.current = 4000;
+        applyPlayoutBuffer();
+        notifyStatus("浏览器不支持超过 4s 的缓冲，已回退到 4s 保证音画同步", "warning", 6000);
+      }
+    }
+    if (usageModeRef.current === "watch" && delayFallbackRef.current) {
+      if (dynamicBufferRef.current !== 4000) {
+        dynamicBufferRef.current = 4000;
+        applyPlayoutBuffer();
+      }
       lastAdaptRef.current = {
         freezeCount: sample.freezeCount,
         freezeDurationMs: sample.totalFreezesDurationMs,
@@ -669,6 +717,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     const sec = Math.min(30, Math.max(1, Math.round(Number(value) || 3)));
     setWatchDelayRaw(String(sec));
     watchDelayRef.current = sec;
+    delayFallbackRef.current = false;
+    delayProbeAtRef.current = 0;
     if (usageModeRef.current === "watch" && bufferModeRef.current === "follow") {
       dynamicBufferRef.current = sec * 1000;
     }
@@ -875,6 +925,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             // 只有发送端建议变化/场景变化时才重置动态目标；重复提示不能把已升高的缓冲打回去
             if (lastHintRef.current !== base || modeChanged || usageChanged) {
               lastHintRef.current = base;
+              delayFallbackRef.current = false;
+              delayProbeAtRef.current = 0;
               if (bufferModeRef.current === "follow") {
                 dynamicBufferRef.current = base;
                 lastAdaptRef.current = null;
@@ -912,6 +964,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     linkRef.current?.session.close();
     linkRef.current = null;
     lastAdaptRef.current = null;
+    delayFallbackRef.current = false;
+    delayProbeAtRef.current = 0;
     dynamicBufferRef.current = targetBaseMs();
     if (prebufferTimerRef.current) {
       clearTimeout(prebufferTimerRef.current);
@@ -2183,8 +2237,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             className="caption num"
             title="接收端实测：抖动缓冲停留时间 / 网络抖动 / 累计冻结 / 丢包 / 平均解码耗时"
           >
-            实测 {sample?.jitterBufferDelayMs ?? 0}ms · 抖动 {sample?.jitterMs ?? 0}ms · 冻结{" "}
-            {sample?.freezeCount ?? 0} · 丢包 {sample?.lossPct ?? 0}% · 解码 {sample?.decodeTimeMs ?? 0}ms
+            实测 视 {sample?.jitterBufferDelayMs ?? 0}ms / 音 {sample?.audioJitterBufferDelayMs ?? 0}ms · 抖动{" "}
+            {sample?.jitterMs ?? 0}ms · 冻结 {sample?.freezeCount ?? 0} · 丢包 {sample?.lossPct ?? 0}% · 解码{" "}
+            {sample?.decodeTimeMs ?? 0}ms
           </span>
           {bufferUnsupported && (
             <span className="tag danger" title="当前浏览器不支持 jitterBufferTarget/playoutDelayHint，观看模式的大缓冲无效">

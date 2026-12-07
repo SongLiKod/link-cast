@@ -18,6 +18,8 @@ export interface StatsSample {
   jitterBufferDelayMs: number;
   /** 网络抖动（RFC3550，毫秒） */
   jitterMs: number;
+  /** 音频抖动缓冲平均停留时间（毫秒），用于判断音画缓冲是否一致 */
+  audioJitterBufferDelayMs: number;
   /** 累计冻结次数 / 总冻结时长（毫秒） */
   freezeCount: number;
   totalFreezesDurationMs: number;
@@ -43,10 +45,12 @@ function pickStat<T extends Record<string, unknown>>(report: RTCStatsReport, typ
 export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number; ts: number; frames?: number } | null): Promise<StatsSample | null> {
   const report = await pc.getStats();
   let inbound: Record<string, unknown> | undefined;
+  let audioInbound: Record<string, unknown> | undefined;
   let pair: Record<string, unknown> | undefined;
   const codecMime = new Map<string, string>();
   report.forEach((s) => {
     if (s.type === "inbound-rtp" && s.kind === "video") inbound = s as unknown as Record<string, unknown>;
+    if (s.type === "inbound-rtp" && s.kind === "audio") audioInbound = s as unknown as Record<string, unknown>;
     if (s.type === "candidate-pair" && s.state === "succeeded") pair = s as unknown as Record<string, unknown>;
     if (s.type === "codec") codecMime.set(s.id, String((s as unknown as Record<string, unknown>).mimeType ?? ""));
   });
@@ -79,6 +83,9 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
   const jbCount = Number(inbound.jitterBufferEmittedCount ?? 0);
   const jitterBufferDelayMs = jbCount > 0 ? Math.round((jbDelay / jbCount) * 1000) : 0;
   const jitterMs = Math.round(Number(inbound.jitter ?? 0) * 1000);
+  const audioJbDelay = Number(audioInbound?.jitterBufferDelay ?? 0);
+  const audioJbCount = Number(audioInbound?.jitterBufferEmittedCount ?? 0);
+  const audioJitterBufferDelayMs = audioJbCount > 0 ? Math.round((audioJbDelay / audioJbCount) * 1000) : 0;
   const freezeCount = Number(inbound.freezeCount ?? 0);
   // totalFreezesDuration 单位是秒
   const totalFreezesDurationMs = Math.round(Number(inbound.totalFreezesDuration ?? 0) * 1000);
@@ -102,6 +109,7 @@ export async function sampleInbound(pc: RTCPeerConnection, last: { bytes: number
     framesDecoded,
     jitterBufferDelayMs,
     jitterMs,
+    audioJitterBufferDelayMs,
     freezeCount,
     totalFreezesDurationMs,
     framesDropped,
