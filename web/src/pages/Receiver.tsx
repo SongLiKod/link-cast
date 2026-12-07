@@ -143,6 +143,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   /** 观看缓冲：follow = 自动（局域网 A+B 动态缓冲）；其余为观看端手选的毫秒数 */
   const [bufferMode, setBufferMode] = usePersistedState("linkcast.buffer", "follow");
   const bufferModeRef = useRef(bufferMode);
+  /** 观看模式允许的延迟秒数（1–30s）；真正的网络缓冲上限取决于浏览器 */
+  const [watchDelayRaw, setWatchDelayRaw] = usePersistedState("linkcast.watchDelay", "3");
+  const watchDelaySec = Math.min(30, Math.max(1, Number(watchDelayRaw) || 3));
+  const watchDelayRef = useRef(watchDelaySec);
   /** 发送端通过 meta.playout 推来的建议缓冲（ms，0 = 自动） */
   /** 发送端网络场景：lan = A+B；wan = C（服务端通道） */
   const [senderMode, setSenderMode] = useState<"lan" | "wan">("lan");
@@ -158,6 +162,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   const [effectiveBufferMs, setEffectiveBufferMs] = useState(1500);
   /** 当前浏览器是否真的支持抖动缓冲控制 */
   const [bufferUnsupported, setBufferUnsupported] = useState(false);
+  /** 目标超过浏览器原生 jitterBufferTarget 4s 上限 */
+  const [bufferCapped, setBufferCapped] = useState(false);
   const lastHintRef = useRef(-1);
   const lastAdaptRef = useRef<{
     freezeCount: number;
@@ -233,6 +239,9 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
   useEffect(() => {
     bufferModeRef.current = bufferMode;
   }, [bufferMode]);
+  useEffect(() => {
+    watchDelayRef.current = watchDelaySec;
+  }, [watchDelaySec]);
   useEffect(() => {
     pausedBySenderRef.current = pausedBySender;
   }, [pausedBySender]);
@@ -444,10 +453,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     }
   }
 
-  /** 使用模式对应基础缓冲：观看 1.5–2.5s；控制 120–220ms */
+  /** 使用模式对应基础缓冲：观看 1–30s（用户设置）；控制 120–220ms */
   function targetBaseMs(): number {
     if (usageModeRef.current === "control") return senderModeRef.current === "wan" ? 220 : 120;
-    return senderModeRef.current === "wan" ? 2500 : 1500;
+    return Math.min(30_000, Math.max(1000, watchDelayRef.current * 1000));
   }
 
   /** 观看模式起播/切模式预缓冲：先暂停攒一段，再播，避免一开始就抖 */
@@ -501,6 +510,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
     if (!pc) return;
     const target = resolvePlayoutMs();
     updateEffectiveBuffer(target);
+    const nativeTarget = Math.min(target, 4000);
     let supported = false;
     let checked = 0;
     for (const receiver of pc.getReceivers()) {
@@ -510,7 +520,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       const r = receiver as RTCRtpReceiver & { jitterBufferTarget?: number | null; playoutDelayHint?: number };
       if ("jitterBufferTarget" in r) {
         try {
-          r.jitterBufferTarget = target > 0 ? target : null;
+          r.jitterBufferTarget = nativeTarget > 0 ? nativeTarget : null;
           supported = true;
         } catch {
           /* 浏览器不支持则忽略 */
@@ -518,6 +528,7 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       }
       if ("playoutDelayHint" in r) {
         try {
+          // 旧版 Chrome：秒；部分版本可超过 4s，实际值以“实测”为准
           r.playoutDelayHint = target > 0 ? target / 1000 : 0;
           supported = true;
         } catch {
@@ -525,7 +536,10 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
         }
       }
     }
-    if (checked > 0 && !supported) setBufferUnsupported(true);
+    if (checked > 0) {
+      if (!supported) setBufferUnsupported(true);
+      setBufferCapped(target > 4000);
+    }
   }
 
   /** 非画面状态提示：放在控制区上方，不遮挡视频 */
@@ -610,8 +624,8 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       return;
     }
 
-    const min = senderModeRef.current === "wan" ? 1800 : 1000;
-    const max = senderModeRef.current === "wan" ? 3000 : 2500;
+    const min = targetBaseMs();
+    const max = 30_000;
     const desired = Math.min(max, Math.max(min, Math.round(jitter * 2 + 300)));
     let target = Math.max(min, dynamicBufferRef.current);
     let stableSince = prev.stableSince;
@@ -649,6 +663,22 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
       stableSince,
       lastKeyframeAt: prev.lastKeyframeAt,
     };
+  }
+
+  function changeWatchDelay(value: string): void {
+    const sec = Math.min(30, Math.max(1, Math.round(Number(value) || 3)));
+    setWatchDelayRaw(String(sec));
+    watchDelayRef.current = sec;
+    if (usageModeRef.current === "watch" && bufferModeRef.current === "follow") {
+      dynamicBufferRef.current = sec * 1000;
+    }
+    applyPlayoutBuffer();
+    toast(
+      sec > 4
+        ? `观看延迟：${sec} 秒（超过浏览器原生 4s 上限，实际缓冲看下方“实测”）`
+        : `观看延迟：${sec} 秒`,
+      "info",
+    );
   }
 
   function changeBuffer(value: string): void {
@@ -837,8 +867,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
             usageModeRef.current = usage;
             setUsageMode(usage);
             const hint = Number.isFinite(ms) && ms > 0 ? ms : usage === "control" ? (mode === "wan" ? 220 : 120) : mode === "wan" ? 2500 : 1500;
-            // 观看模式保底 1.5s/2.5s；控制模式最多 250ms，避免发送端配置把控制模式拖慢
-            const base = usage === "control" ? Math.min(250, Math.max(80, hint)) : Math.max(mode === "wan" ? 2500 : 1500, hint);
+            // 观看模式使用观看端设置的延迟秒数；控制模式最多 250ms
+            const base =
+              usage === "control"
+                ? Math.min(250, Math.max(80, hint))
+                : Math.max(watchDelayRef.current * 1000, hint);
             // 只有发送端建议变化/场景变化时才重置动态目标；重复提示不能把已升高的缓冲打回去
             if (lastHintRef.current !== base || modeChanged || usageChanged) {
               lastHintRef.current = base;
@@ -2113,6 +2146,20 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           <button className={`btn btn-sm ${fit === "raw" ? "btn-primary" : ""}`} onClick={() => setFit("raw")}>
             原始比例
           </button>
+          <span className="caption" style={{ marginLeft: 12 }}>观看延迟</span>
+          <select
+            value={watchDelaySec}
+            onChange={(e) => changeWatchDelay(e.target.value)}
+            disabled={usageMode !== "watch"}
+            title="观看模式下允许的延迟秒数；越大越抗卡顿，但画面越滞后"
+            style={{ maxWidth: 90 }}
+          >
+            {Array.from({ length: 30 }, (_, i) => i + 1).map((s) => (
+              <option key={s} value={s}>
+                {s}s
+              </option>
+            ))}
+          </select>
           <span className="caption" style={{ marginLeft: 12 }}>观看缓冲</span>
           <select
             value={bufferMode}
@@ -2142,6 +2189,11 @@ export function ReceiverPage({ route }: { route: ReceiverRoute }) {
           {bufferUnsupported && (
             <span className="tag danger" title="当前浏览器不支持 jitterBufferTarget/playoutDelayHint，观看模式的大缓冲无效">
               浏览器不支持大缓冲
+            </span>
+          )}
+          {bufferCapped && (
+            <span className="tag warning" title="浏览器原生 jitterBufferTarget 上限 4s；超过部分依赖 playoutDelayHint，实际值看“实测”">
+              超过 4s 上限，实测为准
             </span>
           )}
           {senderMode === "wan" && (
