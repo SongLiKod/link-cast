@@ -8,6 +8,8 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PROJECTION" />
     <!-- 前台服务通知（Android 13+ 运行时授权） -->
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <!-- 手机本机服务前台服务（局域网信令 + 接收页，Android 14+ 需声明 specialUse） -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
     <!-- 系统声音转发：AudioPlaybackCapture 要求 RECORD_AUDIO（运行时授权） -->
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
     <!-- WebRTC 远端声音播放需要调整音频模式 -->
@@ -82,6 +84,17 @@
             android:exported="false"
             android:stopWithTask="false"
             android:foregroundServiceType="mediaProjection" />
+
+        <!-- 手机一键本机服务：前台服务保持后台/锁屏持续可访问 -->
+        <service
+            android:name=".LocalServerService"
+            android:exported="false"
+            android:stopWithTask="false"
+            android:foregroundServiceType="specialUse">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Local LAN signaling and receiver web server for LinkCast screen casting" />
+        </service>
 
         <!-- 被控注入：只有在用户于系统设置里手动开启后才生效 -->
         <service

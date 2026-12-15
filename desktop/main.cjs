@@ -56,6 +56,7 @@ let win = null;
 let signalApp = null;
 let signalPort = SIGNAL_PORT;
 let webServer = null;
+let webPort = 0;
 let lastDownload = null;
 
 function uniqueDownloadPath(name) {
@@ -91,12 +92,22 @@ function setupDownloads() {
 }
 
 function lanAddress() {
-  for (const nets of Object.values(os.networkInterfaces())) {
+  const excluded = /^(rmnet|ccmni|pdp|ppp|tun|tap|dummy|sit|ip6tnl|v4-|clat|ifb|r_rmnet)/i;
+  const rank = (name) => {
+    const n = name.toLowerCase();
+    if (/^(wlan|wi-?fi|swlan|softap|ap\d|eth|en\d)/.test(n)) return 0;
+    if (n.startsWith("p2p")) return 2;
+    return 1;
+  };
+  const found = [];
+  for (const [iface, nets] of Object.entries(os.networkInterfaces())) {
+    if (excluded.test(iface)) continue;
     for (const net of nets || []) {
-      if (net.family === "IPv4" && !net.internal) return net.address;
+      if (net.family === "IPv4" && !net.internal) found.push({ iface, address: net.address });
     }
   }
-  return "127.0.0.1";
+  found.sort((a, b) => rank(a.iface) - rank(b.iface) || a.iface.localeCompare(b.iface));
+  return found[0]?.address || "127.0.0.1";
 }
 
 function serveStatic(req, res) {
@@ -182,7 +193,16 @@ function probeExistingSignal() {
 }
 
 async function listenSignal(port) {
-  const config = loadConfig({ ...process.env, PORT: String(port), HOST: "0.0.0.0", LOG_LEVEL: "info" });
+  const config = loadConfig({
+    ...process.env,
+    PORT: String(port),
+    HOST: "0.0.0.0",
+    LOG_LEVEL: "info",
+    // 让 UDP 自动发现广播真实的桌面端网页端口与协议（桌面端走 http）
+    WEB_PORT: String(webPort || WEB_PORT),
+    WEB_SCHEME: "http",
+    WEB_ROOT,
+  });
   const app = createAppServer(config);
   await app.listen(port, "0.0.0.0");
   return app;
@@ -217,7 +237,6 @@ async function startSignalServer() {
 
 async function createWindow() {
   setupDownloads();
-  const webPort = await startWebServer();
   const receiverBase = `http://${lanAddress()}:${webPort}`;
   const signalingUrl = `ws://127.0.0.1:${signalPort}`;
   fileLog(`createWindow web=${webPort} signal=${signalPort}`);
@@ -304,6 +323,14 @@ if (!gotLock) {
       }
       return "未找到文件";
     });
+    try {
+      webPort = await startWebServer();
+    } catch (err) {
+      fileLog(`startWebServer failed: ${err?.stack || err}`);
+      dialog.showErrorBox("LinkCast 启动失败", `无法启动内置网页服务：\n${err}`);
+      app.quit();
+      return;
+    }
     try {
       await startSignalServer();
     } catch (err) {

@@ -1,3 +1,5 @@
+import org.gradle.api.tasks.Sync
+import java.io.File
 import java.util.Properties
 
 plugins {
@@ -18,9 +20,28 @@ val appVersionCode: Int =
         (appVersionParts.getOrNull(1)?.toIntOrNull() ?: 0) * 1_000 +
         (appVersionParts.getOrNull(2)?.toIntOrNull() ?: 0)
 
+// 把 Web 构建产物打进 APK，供 Android 内置服务直接托管接收页（手机一键启动服务）
+val webDistDir = rootProject.file("../web/dist")
+val bundledWebAssetsDir = File(layout.buildDirectory.get().asFile, "generated/linkcastWebAssets")
+val syncWebAssets = tasks.register<Sync>("syncWebAssets") {
+    from(webDistDir)
+    into(File(bundledWebAssetsDir, "www"))
+    doFirst {
+        if (!File(webDistDir, "index.html").exists()) {
+            throw GradleException("缺少 Web 构建产物：${webDistDir.absolutePath}，请先在仓库根目录执行 npm run build")
+        }
+    }
+}
+
 android {
     namespace = "app.linkcast.cast"
     compileSdk = 35
+
+    sourceSets {
+        getByName("main") {
+            assets.srcDir(bundledWebAssetsDir)
+        }
+    }
 
     defaultConfig {
         applicationId = "app.linkcast.cast"
@@ -77,6 +98,14 @@ android {
             excludes += "/META-INF/{AL2.0,LGPL2.1}"
         }
     }
+
+    testOptions {
+        unitTests.isReturnDefaultValues = true
+    }
+}
+
+tasks.named("preBuild") {
+    dependsOn(syncWebAssets)
 }
 
 dependencies {
@@ -92,4 +121,8 @@ dependencies {
     implementation("com.google.zxing:core:3.5.3")
     // 扫码加入房间（内置相机 Activity，自动处理 CAMERA 权限）
     implementation("com.journeyapps:zxing-android-embedded:4.3.0")
+
+    // 本机服务单元测试：真实启动 HTTP+WebSocket 并访问验证
+    testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")
 }

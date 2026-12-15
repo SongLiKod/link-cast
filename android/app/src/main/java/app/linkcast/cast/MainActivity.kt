@@ -79,6 +79,8 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
     private lateinit var tvParams: TextView
     private lateinit var llAddresses: LinearLayout
     private lateinit var llNearby: LinearLayout
+    private lateinit var tvLocalServerStatus: TextView
+    private lateinit var btnLocalServer: Button
     private val nearbyDevices = linkedMapOf<String, Discovery.Device>()
 
     private val prefs by lazy { getSharedPreferences("linkcast", MODE_PRIVATE) }
@@ -216,6 +218,13 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         tvParams = findViewById(R.id.tvParams)
         llAddresses = findViewById(R.id.llAddresses)
         llNearby = findViewById(R.id.llNearby)
+        tvLocalServerStatus = findViewById(R.id.tvLocalServerStatus)
+        btnLocalServer = findViewById(R.id.btnLocalServer)
+        btnLocalServer.setOnClickListener {
+            if (LocalServer.isRunning()) stopLocalServer() else startLocalServer(auto = false)
+        }
+        updateLocalServerUi()
+        if (prefs.getBoolean("localServerEnabled", false)) startLocalServer(auto = true)
         findViewById<Button>(R.id.btnRefreshNet).setOnClickListener { refreshAddresses() }
 
         etHost.setText(prefs.getString("host", ""))
@@ -319,6 +328,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         nearbyDevices.clear()
         renderNearby()
         Discovery.start { device ->
+            if (LocalServer.isRunning() && isOwnHost(device.host)) return@start
             runOnUiThread {
                 val prev = nearbyDevices[device.host]
                 if (prev == null || prev != device) {
@@ -377,7 +387,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
                     setOnClickListener {
                         etHost.setText(host)
                         if (etReceiver.text.isNullOrBlank()) {
-                            etReceiver.setText("https://$host:${d.webPort}")
+                            etReceiver.setText("${d.webScheme}://$host:${d.webPort}")
                         }
                         prefs.edit()
                             .putString("host", host)
@@ -400,6 +410,7 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
         super.onResume()
         refreshA11yButton()
         refreshParamsSummary()
+        updateLocalServerUi()
         refreshAddresses()
         if (CastEngine.isRunning()) {
             renderSignalStatus(CastEngine.signalStatus())
@@ -409,6 +420,125 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             renderSavedRoomUi()
         }
         updateRoomActionUi()
+    }
+
+    // ---------- 一键本机服务（无需电脑 / Node 环境） ----------
+
+    private fun isOwnHost(host: String): Boolean {
+        val bare = Hosts.bare(host)
+        if (bare == "127.0.0.1" || bare == "::1" || bare == "localhost") return true
+        return runCatching { LocalServer.lanAddresses().contains(bare) }.getOrDefault(false)
+    }
+
+    private fun startLocalServer(auto: Boolean) {
+        if (LocalServer.isRunning()) {
+            updateLocalServerUi()
+            return
+        }
+        btnLocalServer.isEnabled = false
+        tvLocalServerStatus.text = "本机服务：正在启动…"
+        // 必须用前台服务承载服务端，否则切到浏览器/锁屏后进程被冻结，端口会超时不可达
+        runCatching { LocalServerService.start(applicationContext) }
+        Thread {
+            var waited = 0
+            while (!LocalServer.isRunning() && LocalServer.lastError == null && waited < 4000) {
+                try {
+                    Thread.sleep(100)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                waited += 100
+            }
+            var error = LocalServer.lastError
+            if (error == null && !LocalServer.isRunning()) {
+                error = "本机服务启动失败：前台服务未就绪"
+            }
+            if (error == null && !LocalServer.selfCheck()) {
+                error = "本机服务自检失败：端口 ${LocalServer.SIGNAL_PORT} 没有响应"
+            }
+            if (error == null) {
+                // 前台服务已持有端口；再确认一次欢迎页也能返回 200
+                error = verifyReceiverPage()
+            }
+            val finalError = error
+            runOnUiThread {
+                if (isFinishing || isDestroyed) return@runOnUiThread
+                btnLocalServer.isEnabled = true
+                if (finalError == null) {
+                    prefs.edit().putBoolean("localServerEnabled", true).apply()
+                    val lan = LocalServer.primaryLanAddress()
+                    val base = LocalServer.receiverBase()
+                    val entries = LocalServer.lanEntries()
+                    if (!auto || etHost.text.isNullOrBlank()) {
+                        etHost.setText("127.0.0.1")
+                        etReceiver.setText(base)
+                        prefs.edit()
+                            .putString("host", "127.0.0.1")
+                            .putString("receiver", base)
+                            .apply()
+                    }
+                    updateLocalServerUi()
+                    refreshAddresses()
+                    if (!auto) {
+                        val msg = if (entries.isEmpty()) {
+                            "本机服务已启动，但未检测到 Wi-Fi 局域网地址，请连接与电脑相同的 Wi-Fi"
+                        } else {
+                            "本机服务已启动！其他设备访问 http://${entries.first().ip}:${LocalServer.SIGNAL_PORT}/"
+                        }
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
+                    appendLog("本机服务已启动：$base（信令 ws://$lan:${LocalServer.SIGNAL_PORT}）")
+                } else {
+                    LocalServerService.stop(applicationContext)
+                    prefs.edit().putBoolean("localServerEnabled", false).apply()
+                    updateLocalServerUi()
+                    Toast.makeText(this, finalError, Toast.LENGTH_LONG).show()
+                    appendLog(finalError)
+                }
+            }
+        }.start()
+    }
+
+    private fun verifyReceiverPage(): String? = runCatching {
+        val conn = java.net.URL("http://127.0.0.1:${LocalServer.SIGNAL_PORT}/").openConnection() as java.net.HttpURLConnection
+        conn.connectTimeout = 2500
+        conn.readTimeout = 2500
+        conn.requestMethod = "GET"
+        val code = conn.responseCode
+        val body = runCatching { conn.inputStream.bufferedReader().use { it.readText() } }.getOrDefault("")
+        conn.disconnect()
+        if (code != 200) "本机接收页返回异常（HTTP $code）"
+        else if (!body.contains("<div id=\"root\"") && !body.contains("<!doctype html", ignoreCase = true)) {
+            "本机接收页资源异常：请重新构建包含 Web 资源的 APK"
+        } else null
+    }.getOrElse { "本机接收页访问失败：${it.message ?: it.javaClass.simpleName}" }
+
+    private fun stopLocalServer() {
+        LocalServerService.stop(applicationContext)
+        LocalServer.stop()
+        prefs.edit().putBoolean("localServerEnabled", false).apply()
+        updateLocalServerUi()
+        Toast.makeText(this, "本机服务已停止", Toast.LENGTH_SHORT).show()
+    }
+
+    private fun updateLocalServerUi() {
+        if (!::tvLocalServerStatus.isInitialized) return
+        if (LocalServer.isRunning()) {
+            val entries = LocalServer.lanEntries()
+            val lines = if (entries.isEmpty()) {
+                "未检测到 Wi-Fi 局域网地址，请连接与电脑相同的 Wi-Fi（手机流量地址无法被电脑访问）"
+            } else {
+                entries.joinToString("\n") { "http://${it.ip}:${LocalServer.SIGNAL_PORT}/  (${it.iface})" }
+            }
+            val lan = entries.firstOrNull()?.ip ?: "未连接 Wi-Fi"
+            tvLocalServerStatus.text =
+                "本机服务：运行中 · 自检正常\n其他设备浏览器打开：\n$lines\n手机 App 里的「电脑地址」填 $lan"
+            btnLocalServer.text = "停止本机服务"
+        } else {
+            tvLocalServerStatus.text =
+                "本机服务：未启动（启动后手机自带信令+接收页，无需电脑和 Node，一键可用）"
+            btnLocalServer.text = "一键启动本机服务"
+        }
     }
 
     /** 首页显示当前投屏参数（在「投屏设置」里改完返回后自动刷新） */
@@ -444,8 +574,12 @@ class MainActivity : AppCompatActivity(), CastEngine.Listener {
             return
         }
         addAddressRow("正在读取 $host 的可访问地址…", null)
+        val webPort = when {
+            LocalServer.isRunning() && isOwnHost(host) -> LocalServer.WEB_PORT
+            else -> Regex(":(\\d+)").find(receiverInput())?.groupValues?.get(1)?.toIntOrNull()
+        }
         Thread {
-            val list = NetInfo.fetch(host)
+            val list = NetInfo.fetch(host, webPort)
             runOnUiThread {
                 if (isFinishing || isDestroyed) return@runOnUiThread
                 llAddresses.removeAllViews()

@@ -20,6 +20,7 @@ export interface NetInfo {
   hostname: string;
   webPort: string;
   signalPort: number;
+  webScheme?: "http" | "https";
   addresses: NetAddress[];
 }
 
@@ -27,8 +28,9 @@ export async function fetchNetInfo(): Promise<NetInfo | null> {
   const base = signalHttpBase();
   if (!base) return null;
   const port = location.port || (location.protocol === "https:" ? "443" : "80");
+  const scheme = location.protocol === "http:" ? "http" : "https";
   try {
-    const res = await fetch(`${base}/net?webPort=${encodeURIComponent(port)}`, { cache: "no-store" });
+    const res = await fetch(`${base}/net?webPort=${encodeURIComponent(port)}&webScheme=${scheme}`, { cache: "no-store" });
     if (!res.ok) return null;
     const data = (await res.json()) as NetInfo;
     if (!data || !Array.isArray(data.addresses)) return null;

@@ -928,9 +928,12 @@ object CastEngine {
 
     private fun deviceMsg(ctx: Context) = Msg.device(ctx, deviceName, wantSystemAudio)
 
-    /** 接收页链接：允许自定义基址，留空时回落到 https://<电脑地址>:5173（Web 端已启用 HTTPS） */
+    /** 接收页链接：允许自定义基址；手机内置服务运行时用本机局域网地址，否则回落到 https://<电脑地址>:5173 */
     private fun receiverLink(code: String): String {
-        val base = receiverBase.trimEnd('/', '#').ifBlank { "https://${Hosts.forUrl(hostIp)}:5173" }
+        val base = receiverBase.trimEnd('/', '#').ifBlank {
+            if (LocalServer.isRunning()) LocalServer.receiverBase()
+            else "https://${Hosts.forUrl(hostIp)}:5173"
+        }
         return "$base/#/join?code=$code"
     }
 

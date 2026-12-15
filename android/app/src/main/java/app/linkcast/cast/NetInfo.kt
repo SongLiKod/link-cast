@@ -25,9 +25,10 @@ object NetInfo {
         .readTimeout(3, TimeUnit.SECONDS)
         .build()
 
-    fun fetch(host: String, webPort: Int = 5173): List<Addr> {
+    fun fetch(host: String, webPort: Int? = null): List<Addr> {
         if (host.isBlank()) return emptyList()
-        val url = "http://${Hosts.forUrl(host)}:8787/net?webPort=$webPort"
+        val query = if (webPort != null) "?webPort=$webPort" else ""
+        val url = "http://${Hosts.forUrl(host)}:8787/net$query"
         val body = runCatching {
             client.newCall(Request.Builder().url(url).build()).execute().use { it.body?.string() }
         }.getOrNull() ?: return emptyList()

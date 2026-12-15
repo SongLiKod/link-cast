@@ -18,6 +18,7 @@ object Discovery {
         val host: String,
         val signalPort: Int,
         val webPort: Int,
+        val webScheme: String = "https",
         val platform: String,
     )
 
@@ -65,6 +66,7 @@ object Discovery {
                             host = host,
                             signalPort = obj.optInt("signalPort", 8787),
                             webPort = obj.optString("webPort", "5173").toIntOrNull() ?: 5173,
+                            webScheme = obj.optString("webScheme", "https").takeIf { it == "http" || it == "https" } ?: "https",
                             platform = obj.optString("platform", ""),
                         ),
                     )

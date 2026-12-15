@@ -76,6 +76,44 @@
             android:layout_height="wrap_content"
             android:orientation="vertical">
 
+            <!-- 一键本机服务：手机自己当服务器，无需电脑 / Node 环境 -->
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="12dp"
+                android:background="@drawable/bg_card"
+                android:padding="12dp"
+                android:orientation="vertical"
+                android:elevation="1dp">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="本机服务（一键启动 · 零依赖）"
+                    android:textColor="@color/lc_text"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvLocalServerStatus"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="4dp"
+                    android:text="本机服务：未启动（启动后手机自己就能当信令+接收页服务，不需要电脑）"
+                    android:textColor="@color/lc_text2"
+                    android:textSize="12sp" />
+
+                <Button
+                    android:id="@+id/btnLocalServer"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="8dp"
+                    android:text="一键启动本机服务"
+                    android:textAllCaps="false"
+                    android:textColor="@color/lc_white"
+                    android:backgroundTint="@color/lc_primary" />
+            </LinearLayout>
+
             <!-- 服务器地址卡 -->
             <LinearLayout
                 android:layout_width="match_parent"

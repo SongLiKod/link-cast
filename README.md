@@ -18,7 +18,34 @@ link-cast/
 └── .github/workflows/     CI（typecheck / test / build）
 ```
 
-## 快速开始
+## 一键启动（普通用户无需 Node / 无需手动启动服务）
+
+现在普通用户只需要安装客户端，「信令服务 + 网页/接收页」已经内置在客户端里：
+
+- **Windows 桌面端**：安装/运行 `LinkCast-Setup-<version>.exe` 或便携版即可。Electron 自带 Node 运行时，
+  内置信令（`:8787`）与网页服务（默认 `:8790`），启动客户端就是一键启动全部服务；不再需要安装 Node、
+  也不用运行 `linkcast-startup.bat`。
+- **Android App**：首页新增「本机服务（一键启动 · 零依赖）」按钮。点击后手机 App 内置的 Kotlin 信令服务
+  + 内嵌 Web 接收页会直接启动在 `:8787`，并自动把「电脑地址」填为 `127.0.0.1`、生成
+  `http://<手机局域网IP>:8787` 的接收链接/二维码。其他设备用浏览器打开该地址，或在 App 里填
+  `<手机IP>` 即可加入，**不需要电脑先开服务**。
+- 两端仍会自动发现局域网内正在运行服务的设备（UDP `8789` 广播同时包含 `webPort/webScheme`）。
+
+> 说明：`linkcast-startup.bat` 和 `npm run dev:server/dev:web` 现在仅用于开发调试；打包后的桌面端/Android
+> 客户端不依赖 Node 环境。
+
+### 方案建议（按场景选）
+
+| 场景 | 推荐方案 | 说明 |
+| --- | --- | --- |
+| 家里/公司同一 Wi-Fi，离线可用 | **已内置到 App 的本机服务**（桌面 Electron 内置 / Android 一键本机服务） | 零依赖、零配置，数据不出局域网；手机也能当服务端 |
+| 跨网络投屏、不想让用户开服务 | **云端统一部署信令服务 + TURN**（推荐生产形态） | 一台低配 VPS 部署 `signaling-server`（wss TLS）+ coturn，客户端内置默认服务器地址；用户只装 App，不感知服务 |
+| 只有网页端、想给电脑双击运行 | 桌面端 Electron 或打包成单文件服务端（Node SEA / pkg） | Electron 已自带运行时；单文件服务端适合无界面 NAS/服务器 |
+
+云端方案部署后，Web 端可通过 `VITE_SIGNALING_URL=wss://你的域名` 构建，Android/桌面端在「服务器/电脑地址」填入
+域名或 `wss://你的域名` 即可；跨网中继配置见 [`deploy/turn/README.md`](deploy/turn/README.md)。
+
+## 快速开始（开发调试）
 
 要求 Node.js ≥ 20。
 
@@ -56,8 +83,9 @@ npm run dev:server     # 信令服务（tsx watch 热重载）
 
 ### Windows 桌面端（`desktop/`）
 
-- Electron 窗口加载打包进应用的 Web UI（`http://localhost:<随机端口>`，属于安全上下文，屏幕采集可用）。
-- 内置信令服务，固定监听 `:8787`；启动失败（端口被占用）会弹窗提示。
+- **一键启动、零 Node 依赖**：`server.ts` 由 esbuild 打进 `signal.cjs`，随 Electron 安装包分发；Electron 自带 Node 运行时。
+- Electron 窗口加载打包进应用的 Web UI（`http://localhost:<固定8790，占用时随机端口>`，属于安全上下文，屏幕采集可用）。
+- 内置信令服务，固定监听 `:8787`；启动失败（端口被占用）会弹窗提示；UDP 发现会广播实际网页端口与 `http` 协议。
 - 屏幕共享自动选择主屏，并带回环系统声音（Windows）。
 - 二维码/接收链接自动替换为 `http://<局域网IP>:<Web端口>`，手机浏览器可直接打开观看（观看端不需要 HTTPS）。
 - 若手机打不开接收链接，请在 Windows 防火墙中允许 LinkCast 的专用/专用网络入站。
@@ -66,13 +94,16 @@ npm run dev:server     # 信令服务（tsx watch 热重载）
 
 ```bash
 # 需要 Android SDK（local.properties 里 sdk.dir 指向 SDK 路径）
+# 首次需先生成 Web 接收页产物（会内嵌进 APK）
+npm run build
 gradle -p android assembleDebug     # 调试包 → android/app/build/outputs/apk/debug/
 gradle -p android assembleRelease   # 发布包（沿用 debug 签名，可直接安装）
 ```
 
 同时具备发送端与观看端两种模式：
 
-- **发送**：填电脑局域网 IP → 「开始投屏」授权屏幕采集 → 展示房间码/二维码。
+- **一键本机服务（无需电脑）**：首页「本机服务（一键启动 · 零依赖）」启动内置 Kotlin 信令 + 静态接收页（单端口 `:8787` 同时处理 HTTP 与 WebSocket），自动写入本机地址；APK 构建时会把 `web/dist` 打包进 `assets/www`。可在「投屏设置/首页」随时停止。
+- **发送**：填电脑局域网 IP（或使用本机服务自动填入的 `127.0.0.1`）→ 「开始投屏」授权屏幕采集 → 展示房间码/二维码。
 - **观看**：首页「加入观看」支持三种方式：
   - 输入 6 位房间码（用上方「电脑地址」作为信令主机）
   - 粘贴接收页链接（`https://<电脑地址>:5173/#/join?code=xxxxxx`）

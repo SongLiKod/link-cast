@@ -6,7 +6,9 @@
 
 /** 最后一个成员意外断线后保留房间的时间，便于客户端立即重连并重新入房 */
 const RECONNECT_GRACE_MS = 30_000;
-import { createServer as createHttpServer, type Server as HttpServer } from "node:http";
+import { createReadStream, existsSync, statSync } from "node:fs";
+import { createServer as createHttpServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
+import path from "node:path";
 import { promises as dnsPromise } from "node:dns";
 import { createSocket, type Socket as UdpSocket } from "node:dgram";
 import { networkInterfaces, hostname as osHostname } from "node:os";
@@ -81,11 +83,12 @@ async function resolveMdnsCandidate(candidate: string): Promise<string> {
 }
 
 /** 本机可访问地址清单（首页展示 / 复制给观看端） */
-export function netInfo(webPort: string, signalPort: number): {
+export function netInfo(webPort: string, signalPort: number, webScheme: "http" | "https" = "https"): {
   ok: true;
   hostname: string;
   webPort: string;
   signalPort: number;
+  webScheme: "http" | "https";
   addresses: Array<{
     iface: string;
     family: "IPv4" | "IPv6";
@@ -105,29 +108,44 @@ export function netInfo(webPort: string, signalPort: number): {
     webUrl: string;
     signalUrl: string;
   }> = [];
+  /** 蜂窝(rmnet/ccmni/pdp)、VPN(tun)、隧道等接口的地址无法被局域网其他设备访问，直接排除 */
+  const excludedIface = /^(rmnet|ccmni|pdp|ppp|tun|tap|dummy|sit|ip6tnl|v4-|clat|ifb|r_rmnet)/i;
+  const ifaceRank = (name: string): number => {
+    const n = name.toLowerCase();
+    if (/^(wlan|wi-?fi|swlan|softap|ap\d|eth|en\d)/.test(n)) return 0;
+    if (n.startsWith("p2p")) return 2;
+    return 1;
+  };
   for (const [iface, list] of Object.entries(networkInterfaces())) {
+    if (excludedIface.test(iface)) continue;
     for (const a of list ?? []) {
       if (a.internal) continue;
       const isV6 = a.family === "IPv6" || (a.family as unknown as number) === 6;
       const address = a.address;
+      const linkLocal = isV6 && /^fe80:/i.test(address);
+      if (linkLocal) continue;
       // IPv6 字面量在 URL 里必须加方括号
       const host = isV6 ? `[${address}]` : address;
-      const linkLocal = isV6 && /^fe80:/i.test(address);
       addresses.push({
         iface,
         family: isV6 ? "IPv6" : "IPv4",
         address,
         host,
         linkLocal,
-        webUrl: `https://${host}:${webPort}/`,
+        webUrl: `${webScheme}://${host}:${webPort}/`,
         signalUrl: `ws://${host}:${signalPort}`,
       });
     }
   }
-  // 排序：IPv4 优先 → 全局 IPv6 → 链路本地 IPv6
-  const rank = (a: { family: string; linkLocal: boolean }) => (a.family === "IPv4" ? 0 : a.linkLocal ? 2 : 1);
-  addresses.sort((x, y) => rank(x) - rank(y) || x.iface.localeCompare(y.iface));
-  return { ok: true, hostname: osHostname(), webPort, signalPort, addresses };
+  // 排序：Wi-Fi/以太网优先，其次 IPv4 优先；Linux/Android 上 rmnet 蜂窝地址已被过滤
+  addresses.sort(
+    (x, y) =>
+      ifaceRank(x.iface) - ifaceRank(y.iface) ||
+      (x.family === "IPv4" ? 0 : 1) - (y.family === "IPv4" ? 0 : 1) ||
+      x.iface.localeCompare(y.iface) ||
+      x.address.localeCompare(y.address),
+  );
+  return { ok: true, hostname: osHostname(), webPort, signalPort, webScheme, addresses };
 }
 
 export function createAppServer(config: ServerConfig): AppServer {
@@ -140,7 +158,8 @@ export function createAppServer(config: ServerConfig): AppServer {
 
   // ---------- 局域网自动发现（UDP 广播，手机 App 免输 IP） ----------
   const DISCOVERY_PORT = Number(process.env.DISCOVERY_PORT ?? 8789);
-  const WEB_PORT = process.env.WEB_PORT ?? "5173";
+  const WEB_PORT = config.webPort;
+  const WEB_SCHEME = config.webScheme;
   let beacon: UdpSocket | null = null;
   let beaconTimer: ReturnType<typeof setInterval> | null = null;
 
@@ -152,6 +171,7 @@ export function createAppServer(config: ServerConfig): AppServer {
       platform: process.platform,
       signalPort: listeningPort || config.port,
       webPort: WEB_PORT,
+      webScheme: WEB_SCHEME,
     });
 
   /** 255.255.255.255 之外，再按各网卡掩码算定向广播地址（更可靠） */
@@ -233,6 +253,56 @@ export function createAppServer(config: ServerConfig): AppServer {
   const msgLimiter = new SlidingWindowLimiter(120, 10_000);
   const danmakuLimiter = new SlidingWindowLimiter(20, 10_000);
 
+  const STATIC_MIME: Record<string, string> = {
+    ".html": "text/html; charset=utf-8",
+    ".js": "text/javascript; charset=utf-8",
+    ".mjs": "text/javascript; charset=utf-8",
+    ".css": "text/css; charset=utf-8",
+    ".json": "application/json; charset=utf-8",
+    ".map": "application/json; charset=utf-8",
+    ".svg": "image/svg+xml",
+    ".png": "image/png",
+    ".jpg": "image/jpeg",
+    ".jpeg": "image/jpeg",
+    ".ico": "image/x-icon",
+    ".woff": "font/woff",
+    ".woff2": "font/woff2",
+  };
+  const webRoot = path.resolve(config.webRoot || "web/dist");
+
+  /** 单端口同时托管 Web 接收页/发送页：一个服务即可访问完整 UI + 信令 */
+  function serveWeb(req: IncomingMessage, res: ServerResponse, pathname: string): boolean {
+    if (req.method !== "GET" && req.method !== "HEAD") return false;
+    if (!existsSync(path.join(webRoot, "index.html"))) return false;
+    try {
+      const requested = path.normalize(path.join(webRoot, pathname));
+      if (requested !== webRoot && !requested.startsWith(webRoot + path.sep)) {
+        res.statusCode = 403;
+        res.end("forbidden");
+        return true;
+      }
+      let file = requested;
+      if (!existsSync(file) || !statSync(file).isFile()) {
+        file = path.join(webRoot, "index.html");
+      }
+      const stat = statSync(file);
+      res.statusCode = 200;
+      res.setHeader("content-type", STATIC_MIME[path.extname(file).toLowerCase()] || "application/octet-stream");
+      res.setHeader("content-length", String(stat.size));
+      res.setHeader("cache-control", file.endsWith("index.html") ? "no-cache" : "public, max-age=3600");
+      if (req.method === "HEAD") {
+        res.end();
+        return true;
+      }
+      createReadStream(file).pipe(res);
+      return true;
+    } catch (err) {
+      res.statusCode = 500;
+      res.end(String(err));
+      return true;
+    }
+  }
+
   const http: HttpServer = createHttpServer((req, res) => {
     const url = req.url ?? "/";
     res.setHeader("content-type", "application/json; charset=utf-8");
@@ -245,8 +315,9 @@ export function createAppServer(config: ServerConfig): AppServer {
       res.setHeader("access-control-allow-origin", "*");
       res.setHeader("cache-control", "no-store");
       const q = new URL(url, "http://localhost").searchParams;
-      const webPort = (q.get("webPort") ?? "5173").replace(/\D/g, "") || "5173";
-      res.end(JSON.stringify(netInfo(webPort, listeningPort || config.port)));
+      const webPort = (q.get("webPort") ?? WEB_PORT).replace(/\D/g, "") || WEB_PORT;
+      const webScheme = q.get("webScheme") === "http" ? "http" : q.get("webScheme") === "https" ? "https" : WEB_SCHEME;
+      res.end(JSON.stringify(netInfo(webPort, listeningPort || config.port, webScheme)));
       return;
     }
     if (url === "/stats") {
@@ -262,6 +333,12 @@ export function createAppServer(config: ServerConfig): AppServer {
         }),
       );
       return;
+    }
+    try {
+      const pathname = decodeURIComponent(new URL(url, "http://localhost").pathname);
+      if (serveWeb(req, res, pathname)) return;
+    } catch {
+      /* fallthrough */
     }
     res.statusCode = 404;
     res.end(JSON.stringify({ error: "not_found" }));
