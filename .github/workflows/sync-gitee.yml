@@ -1,0 +1,24 @@
+name: Sync to Gitee
+
+on:
+  push:
+  delete:
+  workflow_dispatch:
+  # schedule:
+    # - cron: '17 3 * * *'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: sync-to-gitee
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: SongLiKod/git-green/.github/actions/sync-to-gitee@main
+        with:
+          gitee-username: ${{ secrets.GITEE_USERNAME }}
+          gitee-token: ${{ secrets.GITEE_TOKEN }}
